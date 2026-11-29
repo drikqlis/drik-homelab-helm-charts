@@ -222,7 +222,7 @@ def enqueue(rule, number, conv, msg, eid=None):
     if isinstance(env, dict) and not clients.get(name) and name not in notified and "dataMessage" in env \
             and (env.get("sourceNumber") or env.get("source")):
         notified.add(name)
-        asyncio.create_task(notify(number, conv, rule.get("label") or name))
+        spawn(notify(number, conv, rule.get("label") or name))
 
 
 async def notify(number, conv, label):
@@ -263,14 +263,23 @@ async def upstream_ws(number):
         await asyncio.sleep(5)
 
 
+TASKS = set()  # asyncio keeps only weak refs to tasks: an unreferenced idle task gets garbage-collected
+
+
+def spawn(coro):
+    t = asyncio.create_task(coro)
+    TASKS.add(t)
+    t.add_done_callback(TASKS.discard)
+    return t
+
+
 async def watch():
-    ups = set()
+    ups = {}  # number -> its upstream_ws task; a dead one is restarted
     while True:
         for r in rules():
             n = r.get("number")
-            if n and not r.get("admin") and can_receive(r) and n not in ups:
-                ups.add(n)
-                asyncio.create_task(upstream_ws(n))
+            if n and not r.get("admin") and can_receive(r) and (n not in ups or ups[n].done()):
+                ups[n] = spawn(upstream_ws(n))
         await asyncio.sleep(60)
 
 
@@ -492,7 +501,7 @@ async def main():
         os.makedirs(QUEUE_DIR, exist_ok=True)
         last_id = max([e["id"] for f in os.listdir(QUEUE_DIR) if f.endswith(".jsonl")
                        for e in load(urllib.parse.unquote(f[:-6]))] or [0])
-        asyncio.create_task(watch())
+        spawn(watch())
     srv = await asyncio.start_server(handle, "0.0.0.0", PORT, limit=65536)
     print(f"listening on {PORT}, upstream {UPSTREAM[0]}:{UPSTREAM[1]}", flush=True)
     async with srv:
