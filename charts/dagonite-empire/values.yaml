@@ -143,6 +143,10 @@ tolerations: []
 
 affinity: {}
 
+# Secret with every secret setting as an environment variable (ConnectionStrings__DefaultConnection,
+# Email__Password, ...). Replaces email, gameMaster*, autoMapper, webPush and scribe below.
+existingSecret: ""
+
 # email settings
 email:
   host: example.com

@@ -48,12 +48,12 @@ spec:
           - name: MUMBLE_SUPERUSER_PASSWORD
             valueFrom:
               secretKeyRef:
-                name: mumble-config-secret
+                name: {{ .Values.mumble.existingSecret | default "mumble-config-secret" }}
                 key: superuser_password
           - name: MUMBLE_CONFIG_SERVER_PASSWORD
             valueFrom:
               secretKeyRef:
-                name: mumble-config-secret
+                name: {{ .Values.mumble.existingSecret | default "mumble-config-secret" }}
                 key: server_password
           - name: MUMBLE_CONFIG_WELCOME_TEXT
             value: "{{ .Values.mumble.welcome_text }}"
