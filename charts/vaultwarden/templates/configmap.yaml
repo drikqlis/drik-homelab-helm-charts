@@ -51,7 +51,6 @@ data:
   DB_CONNECTION_RETRIES: {{ .Values.database.connectionRetries | quote }}
   DATABASE_MAX_CONNS: {{ .Values.database.maxConnections | quote }}
   INVITATION_ORG_NAME: {{ .Values.invitationOrgName | quote }}
-  ICON_BLACKLIST_NON_GLOBAL_IPS: {{ .Values.iconBlacklistNonGlobalIps | quote }}
   IP_HEADER: {{ .Values.ipHeader | quote }}
   {{- if .Values.pushNotifications }}
   PUSH_ENABLED: "true"
@@ -100,7 +99,9 @@ data:
   ICON_REDIRECT_CODE: {{ .Values.iconRedirectCode | quote }}
   INVITATION_EXPIRATION_HOURS: {{ .Values.invitationExpirationHours | quote}}
   REQUIRE_DEVICE_EMAIL: {{ .Values.requireDeviceEmail | quote }}
-  TRASH_AUTO_DELETE_DAYS: {{ .Values.trashAutoDeleteDays | quote }}
+  {{- with .Values.trashAutoDeleteDays }}
+  TRASH_AUTO_DELETE_DAYS: {{ . | quote }}
+  {{- end }}
   {{- with .Values.timeZone }}
   TZ: {{ . | quote }}
   {{- end }}
