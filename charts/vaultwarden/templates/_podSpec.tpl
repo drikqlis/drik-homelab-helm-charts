@@ -41,15 +41,12 @@ containers:
             name: {{ default (include "vaultwarden.fullname" .) .Values.smtp.existingSecret }}
             key: {{ default "SMTP_PASSWORD" .Values.smtp.password.existingSecretKey }}
       {{- end }}
-      {{- if .Values.adminToken }}
+      {{- if or .Values.adminToken.value .Values.adminToken.existingSecret }}
       - name: ADMIN_TOKEN
         valueFrom:
           secretKeyRef:
             name: {{ default (include "vaultwarden.fullname" .) .Values.adminToken.existingSecret }}
             key: {{ default "ADMIN_TOKEN" .Values.adminToken.existingSecretKey }}
-      {{- else }}
-      - name: DISABLE_ADMIN_TOKEN
-        value: "true"
       {{- end }}
       {{- with (.Values.pushNotifications).existingSecret }}
       - name: PUSH_INSTALLATION_ID

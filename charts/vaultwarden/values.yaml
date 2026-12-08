@@ -418,11 +418,6 @@ iconService: "internal"
 ##
 iconRedirectCode: "302"
 
-## @param iconBlacklistNonGlobalIps Whether block non-global IPs.
-## Useful to secure your internal environment: See https://en.wikipedia.org/wiki/Reserved_IP_addresses for a list of IPs which it will block
-##
-iconBlacklistNonGlobalIps: "true"
-
 ## @param experimentalClientFeatureFlags Comma separated list of experimental features to enable in clients, make sure to check which features are already enabled by default (.env.template)
 ## Possible values:
 ##  - "autofill-overlay": Add an overlay menu to form fields for quick access to credentials.
@@ -463,9 +458,9 @@ adminToken:
   ##
   existingSecretKey: ""
   ## @param adminToken.value Plain or argon2 string containing the admin token.
-  ## This example is the argon2 has of "R@ndomTokenString" (no quotes).
+  ## Empty: the admin page is off.
   ##
-  value: "$argon2id$v=19$m=19456,t=2,p=1$Vkx1VkE4RmhDMUhwNm9YVlhPQkVOZk1Yc1duSDdGRVYzd0Y5ZkgwaVg0Yz0$PK+h1ANCbzzmEKaiQfCjWw+hWFaMKvLhG2PjRanH5Kk"
+  value: ""
 
 ## @param adminRateLimitSeconds Number of seconds, on average, between admin login requests from the same IP address before rate limiting kicks in.
 ##
@@ -657,17 +652,3 @@ ingress:
   ##   - Add support for using cert-manager.
   ##   - Support for multiple TLS hostnames.
   ##
-
-## PostgreSQL configuration
-global:
-  postgresql:
-    auth:
-      database: db
-      password: pass
-      postgresPassword: pass
-      username: user
-postgresql:
-  enabled: true
-  clusterDomain: cluster.local
-  image:
-    repository: bitnamilegacy/postgresql
