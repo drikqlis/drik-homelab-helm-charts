@@ -172,3 +172,5 @@ global:
       username: user
       password: pass
       database: dagonitedb
+postgresql:
+  enabled: true
