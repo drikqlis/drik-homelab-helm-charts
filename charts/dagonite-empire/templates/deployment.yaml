@@ -50,6 +50,16 @@ spec:
             value: "{{ .Values.detailedErrors | toString }}"
           - name: ASPNETCORE_ENVIRONMENT
             value: "{{ .Values.aspnetcoreEnvironment }}"
+          - name: Email__Host
+            value: {{ .Values.email.host | quote }}
+          - name: Email__Port
+            value: {{ .Values.email.port | quote }}
+          - name: Email__From
+            value: {{ .Values.email.from | quote }}
+          - name: Email__Name
+            value: {{ .Values.email.name | quote }}
+          - name: Email__EnableSSL
+            value: {{ .Values.email.enable_ssl | quote }}
           {{- if not .Values.existingSecret }}
           - name: ConnectionStrings__DefaultConnection
             valueFrom:
@@ -66,16 +76,6 @@ spec:
               secretKeyRef:
                 name: connection-string-secret
                 key: game-master-password
-          - name: Email__Host
-            valueFrom:
-              secretKeyRef:
-                name: email-config-secret
-                key: host
-          - name: Email__Port
-            valueFrom:
-              secretKeyRef:
-                name: email-config-secret
-                key: port
           - name: Email__Username
             valueFrom:
               secretKeyRef:
@@ -86,21 +86,6 @@ spec:
               secretKeyRef:
                 name: email-config-secret
                 key: password
-          - name: Email__From
-            valueFrom:
-              secretKeyRef:
-                name: email-config-secret
-                key: from
-          - name: Email__Name
-            valueFrom:
-              secretKeyRef:
-                name: email-config-secret
-                key: name
-          - name: Email__EnableSSL
-            valueFrom:
-              secretKeyRef:
-                name: email-config-secret
-                key: enable_ssl
           - name: AutoMapper__LicenseKey
             valueFrom:
               secretKeyRef:
@@ -117,58 +102,6 @@ spec:
               secretKeyRef:
                 name: webpush-config-secret
                 key: private-key
-          {{- end }}
-          {{- if .Values.scribe.enabled }}
-          - name: Scribe__Ollama__BaseUrl
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: base-url
-          - name: Scribe__Ollama__EmbeddingModel
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: embedding-model
-          - name: Scribe__Ollama__ChatModel
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: chat-model
-          - name: Scribe__Ollama__Temperature
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: temperature
-          - name: Scribe__Ollama__MaxTokens
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: max-tokens
-          - name: Scribe__Ollama__TimeoutSeconds
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: timeout-seconds
-          - name: Scribe__Ollama__PersonaFilePath
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: persona-file-path
-          - name: Scribe__Ollama__SystemPrompt
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: system-prompt
-          - name: Scribe__Search__TopK
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: top-k
-          - name: Scribe__Search__SimilarityThreshold
-            valueFrom:
-              secretKeyRef:
-                name: scribe-config-secret
-                key: similarity-threshold
           {{- end }}
           {{- end }}
           ports:
@@ -187,10 +120,6 @@ spec:
             {{- if .Values.persistence.upload.subPath }}
               subPath: {{ .Values.persistence.upload.subPath }}
             {{- end }}
-            {{- if .Values.persistence.scribeResources.enabled }}
-            - name: scribe-resources
-              mountPath: {{ .Values.persistence.scribeResources.mountPath }}
-            {{- end }}
             {{- range .Values.persistence.extraExistingClaimMounts }}
             - name: {{ .name }}
               mountPath: {{ .mountPath }}
@@ -206,11 +135,6 @@ spec:
             claimName: {{ if .Values.persistence.upload.existingClaim }}{{ .Values.persistence.upload.existingClaim }}{{- else }}{{ template "dagonite-empire.fullname" . }}-upload{{- end }}
         {{- else }}
           emptyDir: {}
-        {{- end }}
-        {{- if .Values.persistence.scribeResources.enabled }}
-        - name: scribe-resources
-          persistentVolumeClaim:
-            claimName: {{ if .Values.persistence.scribeResources.existingClaim }}{{ .Values.persistence.scribeResources.existingClaim }}{{- else }}{{ template "dagonite-empire.fullname" . }}-scribe-resources{{- end }}
         {{- end }}
         {{- range .Values.persistence.extraExistingClaimMounts }}
         - name: {{ .name }}
