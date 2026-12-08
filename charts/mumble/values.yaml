@@ -25,6 +25,8 @@ mumble:
   superuser_password: "safe_password"
   server_password: "safe_password"
   max_users: "100"
+  # Secret with the keys superuser_password and server_password, instead of the two values above
+  existingSecret: ""
 
 #This section builds out the service account more information can be found here: https://kubernetes.io/docs/concepts/security/service-accounts/
 serviceAccount:

@@ -277,6 +277,8 @@ database:
 pushNotifications: {}
   # installationId: ""
   # installationKey: ""
+  ## Secret with the keys push_installation_id and push_installation_key, instead of the two values above
+  # existingSecret: ""
   # relayUri: "https://push.bitwarden.com"
   # identityUri: "https://identity.bitwarden.com"
 

@@ -55,8 +55,10 @@ data:
   IP_HEADER: {{ .Values.ipHeader | quote }}
   {{- if .Values.pushNotifications }}
   PUSH_ENABLED: "true"
+  {{- if not .Values.pushNotifications.existingSecret }}
   PUSH_INSTALLATION_ID: {{ .Values.pushNotifications.installationId | quote }}
   PUSH_INSTALLATION_KEY: {{ .Values.pushNotifications.installationKey | quote }}
+  {{- end }}
   {{- with .Values.pushNotifications.relayUri }}
   PUSH_RELAY_URI: {{ . | quote }}
   {{- end }}

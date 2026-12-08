@@ -51,6 +51,18 @@ containers:
       - name: DISABLE_ADMIN_TOKEN
         value: "true"
       {{- end }}
+      {{- with (.Values.pushNotifications).existingSecret }}
+      - name: PUSH_INSTALLATION_ID
+        valueFrom:
+          secretKeyRef:
+            name: {{ . }}
+            key: push_installation_id
+      - name: PUSH_INSTALLATION_KEY
+        valueFrom:
+          secretKeyRef:
+            name: {{ . }}
+            key: push_installation_key
+      {{- end }}
       {{- if ne "default" .Values.database.type }}
       - name: DATABASE_URL
         {{- if .Values.database.existingSecret }}
