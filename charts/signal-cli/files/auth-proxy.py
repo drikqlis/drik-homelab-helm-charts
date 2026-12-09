@@ -16,12 +16,18 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
                                                    (until acknowledged); otherwise needs receive too (not default)
     agents   /v1/agents/...                        agent bus, router mode only (see below; not default)
     alertmanager  POST /v1/alertmanager              Alertmanager webhook JSON (not default): firing alerts as one
-                                                   message from <number> to every recipient, one line per alert
-                                                   ("Alert: " + annotation summary, else alertname). Router mode
-                                                   remembers the messages per alert group ($QUEUE_DIR/<name>.alerts.json,
-                                                   30 days): when all of a group is resolved they get a ✅ reaction;
-                                                   an update that only drops alerts sends nothing (Alertmanager's daily
-                                                   repeat still does). Without a remembered message: "Resolved: " lines.
+                                                   styled message from <number> to every recipient: "🔴 **title**"
+                                                   (annotation title, else the alertname as words: DiskFull → Disk full), then per
+                                                   alert its summary and, in italics, its description (<= 20 alerts
+                                                   per message). Router mode remembers the messages
+                                                   ($QUEUE_DIR/<name>.alerts.json, 30 days): a resolved alert gets 🟢
+                                                   by editing the message (Signal: within 24 h, 10 edits), else a ✅
+                                                   reaction once all of it is resolved; alerts already shown in the
+                                                   last 20 h are not sent again (Alertmanager's repeat is the
+                                                   reminder). A 👍 from a recipient on such a message acks its
+                                                   alerts: no more reminders until they resolve (removing the 👍
+                                                   undoes it). Without router mode: firing ones sent, resolved ones
+                                                   as one 🟢 message.
   A group is a recipient like a number ("group.<id>", as /v1/groups lists it).
   {"name": "admin", "admin": true}  everything
 Router mode ($QUEUE_DIR set; otherwise receive is piped as above): the proxy keeps one websocket to rest-api per number
@@ -107,12 +113,45 @@ def allowed(method, path, body, rule):
     return False
 
 
-def alert_lines(alerts, word):
-    lines = [f"{word}: " + str((a.get("annotations") or {}).get("summary") or (a.get("labels") or {}).get("alertname") or "?")
-             for a in alerts[:20]]
-    if len(alerts) > 20:
-        lines.append(f"... and {len(alerts) - 20} more")
-    return "\n".join(lines)
+ALERT_REPEAT = 20 * 3600  # an alert shown more recently is not sent again
+EDIT_WINDOW = 23 * 3600 + 50 * 60  # Signal accepts edits for 24 h after sending, 10 per message
+MAX_EDITS = 10
+
+
+def alert_record(a):
+    ann, lab = a.get("annotations") or {}, a.get("labels") or {}
+    name = str(lab.get("alertname") or "?")
+    words = re.split(r"(?<=[a-z])(?=[A-Z])", name)
+    title = str(ann.get("title") or " ".join(words[:1] + [w.lower() for w in words[1:]]))
+    return title, [str(ann.get("summary") or name), str(ann.get("description") or "")]
+
+
+def alert_text(m):
+    fps, done = list(m["alerts"]), set(m["done"])
+    blocks = [(("🟢 " if fp in done else "🔴 ") if len(fps) > 1 else "") + s + (f"\n*{d}*" if d else "")
+              for fp in fps for s, d in [m["alerts"][fp]]]
+    sep = "\n\n" if any(d for _, d in m["alerts"].values()) else "\n"
+    return f"{'🟢' if done >= set(fps) else '🔴'} **{m['title']}**\n" + sep.join(blocks)
+
+
+def alert_state(rule):
+    path = os.path.join(QUEUE_DIR, f"{urllib.parse.quote(rule['name'], safe='')}.alerts.json")
+    now = time.time()
+    try:
+        st = json.load(open(path))
+        msgs, acked = st["msgs"], st["acked"]
+        if not isinstance(msgs, list) or not isinstance(acked, dict):
+            raise ValueError
+    except (OSError, ValueError, TypeError, KeyError):  # missing, or the old format
+        msgs, acked = [], {}
+    return path, {"msgs": [m for m in msgs if now - m["sent"] < 30 * 86400],
+                  "acked": {k: v for k, v in acked.items() if now - v < 60 * 86400}}
+
+
+def save_alert_state(path, st):
+    with open(path + ".tmp", "w") as f:
+        json.dump(st, f)
+    os.replace(path + ".tmp", path)
 
 
 async def upstream_call(method, path, obj):
@@ -131,47 +170,87 @@ async def upstream_call(method, path, obj):
         return 502, None
 
 
+async def alert_send(rule, m, edit=False):
+    body = {"number": rule["number"], "recipients": rule["recipients"], "message": alert_text(m), "text_mode": "styled"}
+    if edit:
+        body["edit_timestamp"] = m["ts"]
+    return await upstream_call("POST", "/v2/send", body)
+
+
+async def alert_resolved(rule, m, now):
+    """Show the newly resolved alerts of a sent message: edit it if Signal still allows, else ✅ when all are done."""
+    if now - m["sent"] < EDIT_WINDOW and m.get("edits", 0) < MAX_EDITS:
+        m["edits"] = m.get("edits", 0) + 1
+        return (await alert_send(rule, m, edit=True))[0] < 300
+    if set(m["done"]) >= set(m["alerts"]):
+        num = rule["number"]
+        for r in rule["recipients"]:
+            body = {"reaction": "✅", "recipient": r, "target_author": num, "timestamp": m["ts"]}
+            if (await upstream_call("POST", f"/v1/reactions/{num}", body))[0] >= 300:
+                return False
+    return True
+
+
 async def alertmanager(rule, d):
-    num, rcpt = rule["number"], rule["recipients"]
     alerts = d.get("alerts")
     if not isinstance(alerts, list) or not alerts or not all(isinstance(a, dict) for a in alerts):
         return 400
     firing = [a for a in alerts if a.get("status") == "firing"]
-    path = os.path.join(QUEUE_DIR, f"{urllib.parse.quote(rule['name'], safe='')}.alerts.json") if QUEUE_DIR else None
-    now = int(time.time())
-    try:
-        state = {k: v for k, v in json.load(open(path)).items() if now - v["sent"] < 30 * 86400} if path else {}
-    except (OSError, ValueError, TypeError, KeyError):
-        state = {}
-    key = str(d.get("groupKey"))
-    st = state.get(key)
-    fps = sorted(str(a.get("fingerprint")) for a in firing)
-    if not firing and st:
-        for ts in st["ts"]:
-            for r in rcpt:
-                body = {"reaction": "✅", "recipient": r, "target_author": num, "timestamp": ts}
-                if (await upstream_call("POST", f"/v1/reactions/{num}", body))[0] >= 300:
+    if not QUEUE_DIR:
+        show = firing or alerts
+        for i in range(0, len(show), 20):
+            recs = [alert_record(a) for a in show[i:i + 20]]
+            m = {"title": recs[0][0], "alerts": {str(k): r for k, (_, r) in enumerate(recs)},
+                 "done": [] if firing else [str(k) for k in range(len(recs))]}
+            if (await alert_send(rule, m))[0] >= 300:
+                return 502
+        return 200
+    async with ALERTS_LOCK:
+        path, st = alert_state(rule)
+        now, key = int(time.time()), str(d.get("groupKey"))
+        status = {str(a.get("fingerprint")): a.get("status") for a in alerts}
+        for m in st["msgs"]:
+            newly = [fp for fp in m["alerts"] if m["group"] == key and status.get(fp) == "resolved" and fp not in m["done"]]
+            if newly:
+                m["done"] += newly
+                if not await alert_resolved(rule, m, now):
                     return 502
-        del state[key]
-    elif not firing:
-        if (await upstream_call("POST", "/v2/send", {"number": num, "recipients": rcpt,
-                                                    "message": alert_lines(alerts, "Resolved")}))[0] >= 300:
-            return 502
-    elif st and set(fps) <= set(st["fps"]) and now - st["sent"] < 23 * 3600:
-        st["fps"] = fps
-    else:
-        code, resp = await upstream_call("POST", "/v2/send", {"number": num, "recipients": rcpt,
-                                                              "message": alert_lines(firing, "Alert")})
-        if code >= 300:
-            return 502
-        ts = str((resp or {}).get("timestamp", ""))
-        if ts.isdigit():
-            state[key] = {"ts": (st["ts"] if st else []) + [int(ts)], "fps": fps, "sent": now}
-    if path:
-        with open(path + ".tmp", "w") as f:
-            json.dump(state, f)
-        os.replace(path + ".tmp", path)
+        st["msgs"] = [m for m in st["msgs"] if not set(m["done"]) >= set(m["alerts"])]
+        for fp, s in status.items():
+            if s == "resolved":
+                st["acked"].pop(fp, None)
+        shown = {fp for m in st["msgs"] if m["group"] == key and now - m["sent"] < ALERT_REPEAT for fp in m["alerts"]}
+        new = [a for a in firing if str(a.get("fingerprint")) not in st["acked"] and str(a.get("fingerprint")) not in shown]
+        for i in range(0, len(new), 20):
+            recs = [(str(a.get("fingerprint")), *alert_record(a)) for a in new[i:i + 20]]
+            m = {"group": key, "sent": now, "edits": 0, "title": recs[0][1], "alerts": {fp: r for fp, _, r in recs}, "done": []}
+            code, resp = await alert_send(rule, m)
+            if code >= 300:
+                return 502
+            ts = str((resp or {}).get("timestamp", ""))
+            if ts.isdigit():
+                m["ts"] = int(ts)
+                st["msgs"].append(m)
+        save_alert_state(path, st)
     return 200
+
+
+async def alert_ack(number, conv, ts, remove):
+    """👍 on an alert message (un)acks its alerts in every alertmanager rule of this number and conversation."""
+    async with ALERTS_LOCK:
+        for rule in rules():
+            if rule.get("number") != number or "alertmanager" not in (rule.get("allow") or ()) \
+                    or conv not in (rule.get("recipients") or ()):
+                continue
+            path, st = alert_state(rule)
+            for m in st["msgs"]:
+                if m.get("ts") == ts:
+                    for fp in set(m["alerts"]) - set(m["done"]):
+                        if remove:
+                            st["acked"].pop(fp, None)
+                        else:
+                            st["acked"][fp] = int(time.time())
+                    save_alert_state(path, st)
 
 
 def rules():
@@ -274,6 +353,10 @@ def route(number, msg):
     conv = conversation(env) if isinstance(env, dict) else None
     if not conv:
         return
+    r = (env.get("dataMessage") or {}).get("reaction")
+    if isinstance(r, dict) and str(r.get("emoji", "")).startswith("👍") \
+            and (r.get("targetAuthorNumber") or r.get("targetAuthor")) == number:
+        spawn(alert_ack(number, conv, r.get("targetSentTimestamp"), bool(r.get("isRemove"))))
     for rule in rules():
         if rule.get("admin") or (rule.get("number") == number and can_receive(rule) and conv in (rule.get("recipients") or [])):
             enqueue(rule, number, conv, msg)
@@ -337,6 +420,7 @@ async def upstream_ws(number):
         await asyncio.sleep(5)
 
 
+ALERTS_LOCK = asyncio.Lock()  # webhooks and 👍 both rewrite the alerts state
 TASKS = set()  # asyncio keeps only weak refs to tasks: an unreferenced idle task gets garbage-collected
 
 
