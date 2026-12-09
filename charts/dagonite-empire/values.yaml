@@ -132,7 +132,7 @@ tolerations: []
 affinity: {}
 
 # Secret with every secret setting as an environment variable (ConnectionStrings__DefaultConnection,
-# Email__Password, ...). Replaces email.username/password, gameMaster*, autoMapper and webPush below.
+# Email__Password, ...). Replaces connectionString, email.username/password, gameMaster*, autoMapper and webPush below.
 existingSecret: ""
 
 # email settings
@@ -144,6 +144,9 @@ email:
   from: username@example.com
   name: username@example.com
   enable_ssl: "True"
+
+# PostgreSQL connection string, with the pgvector extension in the database
+connectionString: ""
 
 # accounts settings
 enableTestAccounts: false
@@ -163,14 +166,3 @@ autoMapper:
 webPush:
   publicKey: ""
   privateKey: ""
-
-# postgresql settings
-global:
-  postgresql:
-    auth:
-      postgresPassword: pass
-      username: user
-      password: pass
-      database: dagonitedb
-postgresql:
-  enabled: true

@@ -5,6 +5,7 @@ metadata:
   labels:
     {{- include "dagonite-empire.labels" . | nindent 4 }}
 spec:
+  revisionHistoryLimit: 3
   strategy:
     type: Recreate
   {{- if not .Values.autoscaling.enabled }}
