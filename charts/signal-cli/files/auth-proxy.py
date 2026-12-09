@@ -16,8 +16,8 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
                                                    (until acknowledged); otherwise needs receive too (not default)
     agents   /v1/agents/...                        agent bus, router mode only (see below; not default)
     alertmanager  POST /v1/alertmanager              Alertmanager webhook JSON, sent as one message from <number> to
-                                                   every recipient: one line per alert (annotation summary, else
-                                                   alertname), firing first (not default)
+                                                   every recipient: one line per alert ("Alert: " or "Resolved: " +
+                                                   annotation summary, else alertname), firing first (not default)
   A group is a recipient like a number ("group.<id>", as /v1/groups lists it).
   {"name": "admin", "admin": true}  everything
 Router mode ($QUEUE_DIR set; otherwise receive is piped as above): the proxy keeps one websocket to rest-api per number
@@ -105,7 +105,7 @@ def allowed(method, path, body, rule):
 
 def alert_text(d):
     alerts = sorted(d.get("alerts") or [], key=lambda a: a.get("status") != "firing")
-    lines = [("🔴 " if a.get("status") == "firing" else "✅ ")
+    lines = [("Alert: " if a.get("status") == "firing" else "Resolved: ")
              + str((a.get("annotations") or {}).get("summary") or (a.get("labels") or {}).get("alertname") or "?")
              for a in alerts[:20]]
     if len(alerts) > 20:

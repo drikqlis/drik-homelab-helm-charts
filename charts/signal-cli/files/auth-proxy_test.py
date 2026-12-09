@@ -203,7 +203,7 @@ class Proxy(unittest.TestCase):
         head, _, body = seen[0].partition(b"\r\n\r\n")
         self.assertTrue(head.startswith(b"POST /v2/send "))
         self.assertNotIn(b"4lm", head)
-        self.assertEqual(json.loads(body), {"number": BOT, "recipients": [G], "message": "🔴 B\n🔴 c: broken\n✅ a ok"})
+        self.assertEqual(json.loads(body), {"number": BOT, "recipients": [G], "message": "Alert: B\nAlert: c: broken\nResolved: a ok"})
 
     def test_alertmanager_needs_permission_and_alerts(self):
         hook = {"alerts": [{"status": "firing", "labels": {"alertname": "A"}}]}
