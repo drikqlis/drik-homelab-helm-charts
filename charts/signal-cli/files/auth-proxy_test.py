@@ -5,7 +5,7 @@ import asyncio, base64, hashlib, importlib.util, json, os, socket, subprocess, s
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ME, BOT, OTHER = "+48111", "+48222", "+48333"
-TOK, ADMIN, NARROW, GRP, DEL, AGT = "t0ken", "adm1n", "n4rrow", "gr0up", "d3l", "4gt"
+TOK, ADMIN, NARROW, GRP, DEL, AGT, ALM = "t0ken", "adm1n", "n4rrow", "gr0up", "d3l", "4gt", "4lm"
 G = "group.abc="
 seen = []  # request heads+bodies the upstream got
 
@@ -16,7 +16,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-UP, PX = free_port(), free_port()
+UP, PX, PXQ = free_port(), free_port(), free_port()
 
 
 async def upstream(r, w):
@@ -29,6 +29,9 @@ async def upstream(r, w):
         while d := await r.read(100):
             w.write(b"echo:" + d)
             await w.drain()
+    elif head.startswith(b"POST /v2/send "):
+        out = json.dumps({"timestamp": str(1000 + len(seen))}).encode()
+        w.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(out) + out)
     else:
         w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
     await w.drain()
@@ -77,21 +80,32 @@ class Proxy(unittest.TestCase):
                    hashlib.sha256(GRP.encode()).hexdigest(): {"name": "grp", "number": BOT, "recipients": [G],
                                                               "allow": ["send", "read", "groups"]},
                    hashlib.sha256(AGT.encode()).hexdigest(): {"name": "agt", "number": BOT, "recipients": [],
-                                                              "allow": ["agents"]}},
+                                                              "allow": ["agents"]},
+                   hashlib.sha256(ALM.encode()).hexdigest(): {"name": "alm", "number": BOT, "recipients": [G],
+                                                              "allow": ["alertmanager"]}},
                   open(cls.tokens, "w"))
         cls.p = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "auth-proxy.py")],
                                  env=dict(os.environ, PORT=str(PX), UPSTREAM_PORT=str(UP), TOKENS_FILE=cls.tokens),
                                  stdout=subprocess.DEVNULL)
-        for _ in range(50):
-            try:
-                socket.create_connection(("127.0.0.1", PX)).close()
-                break
-            except OSError:
-                time.sleep(0.1)
+        alm = os.path.join(tempfile.mkdtemp(), "tokens.json")  # router mode, only this rule: no upstream websockets
+        json.dump({hashlib.sha256(ALM.encode()).hexdigest(): {"name": "alm", "number": BOT, "recipients": [G, ME],
+                                                              "allow": ["alertmanager"]}}, open(alm, "w"))
+        cls.q = os.path.join(os.path.dirname(alm), "queue")
+        cls.pq = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "auth-proxy.py")],
+                                  env=dict(os.environ, PORT=str(PXQ), UPSTREAM_PORT=str(UP), TOKENS_FILE=alm,
+                                           QUEUE_DIR=cls.q), stdout=subprocess.DEVNULL)
+        for port in (PX, PXQ):
+            for _ in range(50):
+                try:
+                    socket.create_connection(("127.0.0.1", port)).close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
 
     @classmethod
     def tearDownClass(cls):
         cls.p.kill()
+        cls.pq.kill()
 
     def setUp(self):
         seen.clear()
@@ -191,6 +205,51 @@ class Proxy(unittest.TestCase):
             s.sendall(b"ping")
             self.assertEqual(s.recv(100), b"echo:ping")
         self.assertIn(b"Connection: Upgrade", seen[0])
+
+    def test_alertmanager_firing_lines_only_resolved_text_without_router(self):
+        hook = {"groupKey": "g", "alerts": [
+            {"status": "resolved", "fingerprint": "a", "labels": {"alertname": "A"}, "annotations": {"summary": "a ok"}},
+            {"status": "firing", "fingerprint": "b", "labels": {"alertname": "B"}, "annotations": {}},
+            {"status": "firing", "fingerprint": "c", "labels": {"alertname": "C"}, "annotations": {"summary": "c: broken"}}]}
+        self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ALM), 200)
+        head, _, body = seen[0].partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"POST /v2/send "))
+        self.assertNotIn(b"4lm", head)
+        self.assertEqual(json.loads(body), {"number": BOT, "recipients": [G], "message": "Alert: B\nAlert: c: broken"})
+        for a in hook["alerts"]:
+            a["status"] = "resolved"
+        self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ALM), 200)
+        self.assertEqual(json.loads(seen[1].partition(b"\r\n\r\n")[2])["message"], "Resolved: a ok\nResolved: B\nResolved: c: broken")
+
+    def test_alertmanager_tick_when_group_resolved(self):
+        am = lambda hook: http(PXQ, "POST", "/v1/alertmanager", hook, token=ALM)[0]
+        alert = lambda fp, st: {"status": st, "fingerprint": fp, "labels": {"alertname": fp}}
+        bodies = lambda: [(h.split(b" ")[1].decode(), json.loads(b)) for h, _, b in (x.partition(b"\r\n\r\n") for x in seen)]
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing")]}), 200)
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing"), alert("b", "firing")]}), 200)  # new: b
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing"), alert("b", "resolved")]}), 200)  # nothing
+        self.assertEqual(len(seen), 2)
+        ts = [1001, 1002]  # what the fake upstream answered to the two sends
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "resolved"), alert("b", "resolved")]}), 200)
+        sent = bodies()
+        self.assertEqual([p for p, _ in sent], ["/v2/send", "/v2/send"] + [f"/v1/reactions/{BOT}"] * 4)
+        self.assertEqual(sent[1][1]["message"], "Alert: a\nAlert: b")
+        self.assertEqual(sorted((b["timestamp"], b["recipient"]) for _, b in sent[2:]),
+                         sorted((t, r) for t in ts for r in (G, ME)))
+        self.assertTrue(all(b["reaction"] == "✅" and b["target_author"] == BOT for _, b in sent[2:]))
+        self.assertEqual(json.load(open(os.path.join(self.q, "alm.alerts.json"))), {})
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "resolved")]}), 200)  # forgotten: text
+        self.assertEqual(bodies()[-1], ("/v2/send", {"number": BOT, "recipients": [G, ME], "message": "Resolved: a"}))
+
+    def test_alertmanager_needs_permission_and_alerts(self):
+        hook = {"alerts": [{"status": "firing", "labels": {"alertname": "A"}}]}
+        self.assertEqual(req("POST", "/v1/alertmanager", hook), 403)  # not in default allow
+        self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ADMIN), 403)  # no number
+        self.assertEqual(req("GET", "/v1/alertmanager", token=ALM), 403)
+        self.assertEqual(req("POST", "/v1/alertmanager", {"alerts": []}, token=ALM), 400)
+        self.assertEqual(http(PX, "POST", "/v1/alertmanager", token=ALM, raw=b"nope")[0], 400)
+        self.assertEqual(req("POST", "/v2/send", {"number": BOT, "recipients": [G], "message": "x"}, token=ALM), 403)
+        self.assertEqual(seen, [])
 
     def test_agents_need_router_mode_and_permission(self):
         self.assertEqual(req("GET", "/v1/agents/sessions", token=AGT), 503)

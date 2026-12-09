@@ -154,6 +154,7 @@ proxy:
   # tokens:
   #   "<sha256 hex>": {name: claude, number: "+48...", recipients: ["+48..."]}
   #   "<sha256 hex>": {name: app, number: "+48...", recipients: ["group.abc="], allow: [send]}
+  #   "<sha256 hex>": {name: alertmanager, number: "+48...", recipients: ["group.abc="], allow: [alertmanager]}
   tokensSecret: ""
   # Router + disk queue on the config PVC (/queue = subPath proxy-queue, owned by uid 1000): each token only receives
   # its own conversations, messages wait while it is offline. See files/auth-proxy.py.

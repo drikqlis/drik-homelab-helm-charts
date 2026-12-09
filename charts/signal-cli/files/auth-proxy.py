@@ -15,6 +15,13 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
     attachments  GET /v1/attachments/<id>          router mode: only files of messages queued for this rule
                                                    (until acknowledged); otherwise needs receive too (not default)
     agents   /v1/agents/...                        agent bus, router mode only (see below; not default)
+    alertmanager  POST /v1/alertmanager              Alertmanager webhook JSON (not default): firing alerts as one
+                                                   message from <number> to every recipient, one line per alert
+                                                   ("Alert: " + annotation summary, else alertname). Router mode
+                                                   remembers the messages per alert group ($QUEUE_DIR/<name>.alerts.json,
+                                                   30 days): when all of a group is resolved they get a ✅ reaction;
+                                                   an update that only drops alerts sends nothing (Alertmanager's daily
+                                                   repeat still does). Without a remembered message: "Resolved: " lines.
   A group is a recipient like a number ("group.<id>", as /v1/groups lists it).
   {"name": "admin", "admin": true}  everything
 Router mode ($QUEUE_DIR set; otherwise receive is piped as above): the proxy keeps one websocket to rest-api per number
@@ -41,7 +48,7 @@ rule label, else name; keep labels unique) message each other. Every /v1/agents/
 GET /v1/health needs no token (probes). Anything else: 403. Client sends "Authorization: Bearer <token>".
 One request per connection (Connection: close upstream), so nothing unchecked can follow a checked request.
 """
-import asyncio, base64, collections, hashlib, hmac, json, os, time, urllib.parse
+import asyncio, base64, collections, hashlib, hmac, json, os, re, time, urllib.parse
 
 UPSTREAM = ("127.0.0.1", int(os.environ.get("UPSTREAM_PORT", "8080")))
 PORT = int(os.environ.get("PORT", "8081"))
@@ -98,6 +105,73 @@ def allowed(method, path, body, rule):
     if method == "DELETE" and path == f"/v1/remote-delete/{num}":
         return "delete" in allow and b.get("recipient") in rcpt
     return False
+
+
+def alert_lines(alerts, word):
+    lines = [f"{word}: " + str((a.get("annotations") or {}).get("summary") or (a.get("labels") or {}).get("alertname") or "?")
+             for a in alerts[:20]]
+    if len(alerts) > 20:
+        lines.append(f"... and {len(alerts) - 20} more")
+    return "\n".join(lines)
+
+
+async def upstream_call(method, path, obj):
+    """(status, JSON body or None) of one request to rest-api."""
+    data = json.dumps(obj).encode()
+    ur, uw = await asyncio.open_connection(*UPSTREAM)
+    uw.write(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nConnection: close\r\n"
+             f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
+    await uw.drain()
+    head, _, body = (await asyncio.wait_for(ur.read(), 60)).partition(b"\r\n\r\n")
+    uw.close()
+    m = re.search(rb"\{.*\}", body, re.S)
+    try:
+        return int(head.split(b" ")[1]), json.loads(m[0]) if m else None
+    except (IndexError, ValueError):
+        return 502, None
+
+
+async def alertmanager(rule, d):
+    num, rcpt = rule["number"], rule["recipients"]
+    alerts = d.get("alerts")
+    if not isinstance(alerts, list) or not alerts or not all(isinstance(a, dict) for a in alerts):
+        return 400
+    firing = [a for a in alerts if a.get("status") == "firing"]
+    path = os.path.join(QUEUE_DIR, f"{urllib.parse.quote(rule['name'], safe='')}.alerts.json") if QUEUE_DIR else None
+    now = int(time.time())
+    try:
+        state = {k: v for k, v in json.load(open(path)).items() if now - v["sent"] < 30 * 86400} if path else {}
+    except (OSError, ValueError, TypeError, KeyError):
+        state = {}
+    key = str(d.get("groupKey"))
+    st = state.get(key)
+    fps = sorted(str(a.get("fingerprint")) for a in firing)
+    if not firing and st:
+        for ts in st["ts"]:
+            for r in rcpt:
+                body = {"reaction": "✅", "recipient": r, "target_author": num, "timestamp": ts}
+                if (await upstream_call("POST", f"/v1/reactions/{num}", body))[0] >= 300:
+                    return 502
+        del state[key]
+    elif not firing:
+        if (await upstream_call("POST", "/v2/send", {"number": num, "recipients": rcpt,
+                                                    "message": alert_lines(alerts, "Resolved")}))[0] >= 300:
+            return 502
+    elif st and set(fps) <= set(st["fps"]) and now - st["sent"] < 23 * 3600:
+        st["fps"] = fps
+    else:
+        code, resp = await upstream_call("POST", "/v2/send", {"number": num, "recipients": rcpt,
+                                                              "message": alert_lines(firing, "Alert")})
+        if code >= 300:
+            return 502
+        ts = str((resp or {}).get("timestamp", ""))
+        if ts.isdigit():
+            state[key] = {"ts": (st["ts"] if st else []) + [int(ts)], "fps": fps, "sent": now}
+    if path:
+        with open(path + ".tmp", "w") as f:
+            json.dump(state, f)
+        os.replace(path + ".tmp", path)
+    return 200
 
 
 def rules():
@@ -463,6 +537,18 @@ async def handle(cr, cw):
                 code, text, obj = agents(method, path, body, rule)
                 print(f"{'ok' if code < 300 else code} {who} {method} {raw}", flush=True)
                 return await respond(cw, code, text, obj)
+            if path == "/v1/alertmanager":  # answered here
+                if method != "POST" or "alertmanager" not in (rule.get("allow") or ()) \
+                        or not rule.get("number") or not rule.get("recipients"):
+                    print(f"403 {who} {method} {raw}", flush=True)
+                    return await reply(cw, 403, "Forbidden")
+                try:
+                    d = json.loads(body)
+                except ValueError:
+                    d = None
+                code = await alertmanager(rule, d) if isinstance(d, dict) else 400
+                print(f"{'ok' if code < 300 else code} {who} {method} {raw}", flush=True)
+                return await reply(cw, code, {200: "OK", 400: "Bad Request", 502: "Bad Gateway"}[code])
             if not allowed(method, path, body, rule):
                 print(f"403 {who} {method} {raw}", flush=True)
                 return await reply(cw, 403, "Forbidden")
