@@ -115,6 +115,16 @@ entries:
   dagonite-empire:
   - apiVersion: v2
     appVersion: latest
+    created: "2026-12-09T00:29:48.187902559Z"
+    description: A Helm chart for Kubernetes
+    digest: 994f5c02df7051d5fad57cf41b1b75f9b4d40c69715a750112460a25d104bb4c
+    name: dagonite-empire
+    type: application
+    urls:
+    - https://github.com/drikqlis/drik-homelab-helm-charts/releases/download/dagonite-empire-0.8.0/dagonite-empire-0.8.0.tgz
+    version: 0.8.0
+  - apiVersion: v2
+    appVersion: latest
     created: "2026-12-08T23:10:35.561173462Z"
     dependencies:
     - condition: postgresql.enabled
@@ -2106,4 +2116,4 @@ entries:
     urls:
     - https://github.com/drikqlis/drik-homelab-helm-charts/releases/download/wish-journal-0.1.0/wish-journal-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-08T23:28:49.238838422Z"
+generated: "2026-12-09T00:29:48.188237101Z"
