@@ -5,7 +5,7 @@ import asyncio, base64, hashlib, importlib.util, json, os, socket, subprocess, s
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ME, BOT, OTHER = "+48111", "+48222", "+48333"
-TOK, ADMIN, NARROW, GRP, DEL, AGT = "t0ken", "adm1n", "n4rrow", "gr0up", "d3l", "4gt"
+TOK, ADMIN, NARROW, GRP, DEL, AGT, ALM = "t0ken", "adm1n", "n4rrow", "gr0up", "d3l", "4gt", "4lm"
 G = "group.abc="
 seen = []  # request heads+bodies the upstream got
 
@@ -77,7 +77,9 @@ class Proxy(unittest.TestCase):
                    hashlib.sha256(GRP.encode()).hexdigest(): {"name": "grp", "number": BOT, "recipients": [G],
                                                               "allow": ["send", "read", "groups"]},
                    hashlib.sha256(AGT.encode()).hexdigest(): {"name": "agt", "number": BOT, "recipients": [],
-                                                              "allow": ["agents"]}},
+                                                              "allow": ["agents"]},
+                   hashlib.sha256(ALM.encode()).hexdigest(): {"name": "alm", "number": BOT, "recipients": [G],
+                                                              "allow": ["alertmanager"]}},
                   open(cls.tokens, "w"))
         cls.p = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "auth-proxy.py")],
                                  env=dict(os.environ, PORT=str(PX), UPSTREAM_PORT=str(UP), TOKENS_FILE=cls.tokens),
@@ -191,6 +193,27 @@ class Proxy(unittest.TestCase):
             s.sendall(b"ping")
             self.assertEqual(s.recv(100), b"echo:ping")
         self.assertIn(b"Connection: Upgrade", seen[0])
+
+    def test_alertmanager_webhook_becomes_one_message(self):
+        hook = {"status": "firing", "alerts": [
+            {"status": "resolved", "labels": {"alertname": "A"}, "annotations": {"summary": "a ok"}},
+            {"status": "firing", "labels": {"alertname": "B"}, "annotations": {}},
+            {"status": "firing", "labels": {"alertname": "C"}, "annotations": {"summary": "c: broken"}}]}
+        self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ALM), 200)
+        head, _, body = seen[0].partition(b"\r\n\r\n")
+        self.assertTrue(head.startswith(b"POST /v2/send "))
+        self.assertNotIn(b"4lm", head)
+        self.assertEqual(json.loads(body), {"number": BOT, "recipients": [G], "message": "🔴 B\n🔴 c: broken\n✅ a ok"})
+
+    def test_alertmanager_needs_permission_and_alerts(self):
+        hook = {"alerts": [{"status": "firing", "labels": {"alertname": "A"}}]}
+        self.assertEqual(req("POST", "/v1/alertmanager", hook), 403)  # not in default allow
+        self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ADMIN), 403)  # no number
+        self.assertEqual(req("GET", "/v1/alertmanager", token=ALM), 403)
+        self.assertEqual(req("POST", "/v1/alertmanager", {"alerts": []}, token=ALM), 400)
+        self.assertEqual(http(PX, "POST", "/v1/alertmanager", token=ALM, raw=b"nope")[0], 400)
+        self.assertEqual(req("POST", "/v2/send", {"number": BOT, "recipients": [G], "message": "x"}, token=ALM), 403)
+        self.assertEqual(seen, [])
 
     def test_agents_need_router_mode_and_permission(self):
         self.assertEqual(req("GET", "/v1/agents/sessions", token=AGT), 503)

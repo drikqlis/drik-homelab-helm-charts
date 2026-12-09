@@ -15,6 +15,9 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
     attachments  GET /v1/attachments/<id>          router mode: only files of messages queued for this rule
                                                    (until acknowledged); otherwise needs receive too (not default)
     agents   /v1/agents/...                        agent bus, router mode only (see below; not default)
+    alertmanager  POST /v1/alertmanager              Alertmanager webhook JSON, sent as one message from <number> to
+                                                   every recipient: one line per alert (annotation summary, else
+                                                   alertname), firing first (not default)
   A group is a recipient like a number ("group.<id>", as /v1/groups lists it).
   {"name": "admin", "admin": true}  everything
 Router mode ($QUEUE_DIR set; otherwise receive is piped as above): the proxy keeps one websocket to rest-api per number
@@ -98,6 +101,16 @@ def allowed(method, path, body, rule):
     if method == "DELETE" and path == f"/v1/remote-delete/{num}":
         return "delete" in allow and b.get("recipient") in rcpt
     return False
+
+
+def alert_text(d):
+    alerts = sorted(d.get("alerts") or [], key=lambda a: a.get("status") != "firing")
+    lines = [("🔴 " if a.get("status") == "firing" else "✅ ")
+             + str((a.get("annotations") or {}).get("summary") or (a.get("labels") or {}).get("alertname") or "?")
+             for a in alerts[:20]]
+    if len(alerts) > 20:
+        lines.append(f"... and {len(alerts) - 20} more")
+    return "\n".join(lines)
 
 
 def rules():
@@ -463,7 +476,21 @@ async def handle(cr, cw):
                 code, text, obj = agents(method, path, body, rule)
                 print(f"{'ok' if code < 300 else code} {who} {method} {raw}", flush=True)
                 return await respond(cw, code, text, obj)
-            if not allowed(method, path, body, rule):
+            if path == "/v1/alertmanager":  # rewritten into the /v2/send it stands for
+                if method != "POST" or "alertmanager" not in (rule.get("allow") or ()) \
+                        or not rule.get("number") or not rule.get("recipients"):
+                    print(f"403 {who} {method} {raw}", flush=True)
+                    return await reply(cw, 403, "Forbidden")
+                try:
+                    text = alert_text(json.loads(body))
+                except (ValueError, AttributeError, TypeError):
+                    return await reply(cw, 400, "Bad Request")
+                if not text:
+                    return await reply(cw, 400, "Bad Request")
+                body = json.dumps({"number": rule["number"], "recipients": rule["recipients"], "message": text}).encode()
+                method, target = "POST", "/v2/send"
+                hdrs = [["Content-Type", " application/json"], ["Content-Length", f" {len(body)}"]]
+            elif not allowed(method, path, body, rule):
                 print(f"403 {who} {method} {raw}", flush=True)
                 return await reply(cw, 403, "Forbidden")
         upgrade = h.get("upgrade", "").lower() == "websocket" and method == "GET"
