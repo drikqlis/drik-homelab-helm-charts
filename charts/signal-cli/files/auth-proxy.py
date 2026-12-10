@@ -309,7 +309,7 @@ def alarm_context(st, focus=None):
 
 def alarm_prompt(text, st, focus=None):
     p = (f"[From drik-alarms] {text or 'Look into these alerts.'}\n\nHomelab alert triage: read docs/alert-triage.md "
-         "in the drik-homelab repo first and follow it (investigate read-only, change nothing).\n\n" + alarm_context(st, focus))
+         "in the drik-homelab repo first and follow it (live systems read-only; fixes only as a PR, never merged).\n\n" + alarm_context(st, focus))
     return p.encode()[:AGENT_TEXT].decode(errors="ignore")
 
 
