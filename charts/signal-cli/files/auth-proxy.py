@@ -25,8 +25,8 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
                                                    reaction once all of it is resolved; alerts already shown in the
                                                    last 20 h are not sent again (Alertmanager's repeat is the
                                                    reminder). A 👍 from a number in the rule's "owners" (none: no acks) on such a message acks its
-                                                   alerts: no more reminders until they resolve (removing the 👍
-                                                   undoes it). Without router mode: firing ones sent, resolved ones
+                                                   alerts: no more reminders until they resolve, the bot reacts 🔕
+                                                   (removing the 👍 undoes both). Without router mode: firing ones sent, resolved ones
                                                    as one 🟢 message.
   A group is a recipient like a number ("group.<id>", as /v1/groups lists it).
   {"name": "admin", "admin": true}  everything
@@ -251,6 +251,10 @@ async def alert_ack(number, conv, source, ts, remove):
                         else:
                             st["acked"][fp] = int(time.time())
                     save_alert_state(path, st)
+                    for r in rule["recipients"]:  # 🔕 from the bot shows the ack was taken
+                        body = {"reaction": "🔕", "recipient": r, "target_author": number, "timestamp": ts}
+                        if (await upstream_call("DELETE" if remove else "POST", f"/v1/reactions/{number}", body))[0] >= 300:
+                            print(f"ack reaction failed for {ts}", flush=True)
 
 
 def rules():
