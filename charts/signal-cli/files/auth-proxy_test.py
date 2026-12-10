@@ -446,6 +446,70 @@ class Router(unittest.TestCase):
         self.assertEqual(am(hook("firing", "2")), 200)  # changed (new label set): new message
         self.assertEqual(sent[-1]["message"], "🔴 **Disk**\n2")
 
+    def test_alarm_commands(self):
+        am = lambda key, fp, s: http(RPX, "POST", "/v1/alertmanager", {"groupKey": key, "alerts": [
+            {"status": "firing", "fingerprint": fp, "labels": {"alertname": "DiskFull"}, "annotations": {"summary": s}}]}, token=RM)[0]
+        state = lambda: json.load(open(os.path.join(self.q, "rm.alerts.json")))
+        self.assertEqual((am("k1", "f1", "nas-1 full"), am("k2", "f2", "kube-4 full")), (200, 200))
+        ts1, ts2 = [m["ts"] for m in state()["msgs"]]
+        msg = lambda src=ME, **d: push({"envelope": {"sourceNumber": src, "timestamp": 777, "dataMessage": {
+            "groupInfo": {"groupId": GID}, **d}}, "account": BOT})
+        rx = lambda e, ts: {"emoji": e, "targetAuthorNumber": BOT, "targetSentTimestamp": ts, "isRemove": False}
+        msg(reaction=rx("👍", ts2))
+        wait_for(lambda: "f2" in state()["acked"], "ack")
+        self.api("PUT", "/v1/agents/sessions", {"sessions": [{"id": "s1", "title": "fixing"}], "list": "1. fixing"}, token=AX)
+        self.api("PUT", "/v1/agents/sessions", {"sessions": [{"id": "s9", "title": "docs"}]}, token=AY)
+        c = WS(AX)  # mk-x870 online, mm-b850 not
+
+        def frame():
+            for _ in range(5):
+                m = c.msg()
+                if isinstance(m, dict):
+                    return m["agent"]
+            raise AssertionError("no frame")
+        sent.clear()
+        msg(src=OTHER, message="/h")  # not an owner: ignored
+        msg(src=OTHER, reaction=rx("🔍", ts1))
+        msg(reaction=rx("🔍", ts1))
+        f = frame()
+        self.assertEqual((f["start"]["harness"], f["from"]["title"]), ("claude", "the user via drik-alarms"))
+        self.assertIn("docs/alert-triage.md", f["start"]["prompt"])
+        self.assertTrue(f["start"]["prompt"].endswith("Asked about:\n- Disk full: nas-1 full\n\n"
+                                                      "Acked by the user (known, still firing):\n- Disk full: kube-4 full"))
+        wait_for(lambda: any(x.get("reaction") == "⏳" and x["timestamp"] == ts1 and x["target_author"] == BOT for x in sent), "⏳")
+        self.assertEqual(self.api("POST", "/v1/agents/status", {"id": f["id"], "emoji": "✉️"}, token=AY)[0], 404)  # not its PC
+        self.assertEqual(self.api("POST", "/v1/agents/status", {"id": f["id"], "emoji": "👍"}, token=AX)[0], 400)
+        self.assertEqual(self.api("POST", "/v1/agents/status", {"id": f["id"], "emoji": "✉️"}, token=AX)[0], 204)
+        wait_for(lambda: any(x.get("reaction") == "✉️" and x["timestamp"] == ts1 for x in sent), "✉️")
+        msg(message="agy: why so full?", quote={"id": ts1})
+        f = frame()
+        self.assertEqual(f["start"]["harness"], "agy")
+        self.assertTrue(f["start"]["prompt"].startswith("[From drik-alarms] why so full?\n"))
+        wait_for(lambda: any(x.get("reaction") == "⏳" and x["timestamp"] == 777 and x["target_author"] == ME for x in sent), "⏳ on mine")
+        msg(message="/i pi: all of them")
+        f = frame()
+        self.assertEqual(f["start"]["harness"], "pi")
+        self.assertNotIn("Asked about", f["start"]["prompt"])
+        self.assertIn("Open alerts:\n- Disk full: nas-1 full", f["start"]["prompt"])
+        msg(message="/2 check it", quote={"id": ts1})  # mm-b850's session: queued until it connects
+        wait_for(lambda: self.queued("ay"), "frame for mm-b850")
+        f = self.queued("ay")[-1]["msg"]["agent"]
+        self.assertEqual((f["to"], f["from"]["user"]), ({"pc": "mm-b850", "session": "s9"}, True))
+        self.assertIn("check it", f["text"])
+        self.assertIn("Asked about:", f["text"])
+        sent.clear()
+        msg(message="/7 x")
+        msg(message="/l")
+        msg(message="hello")
+        wait_for(lambda: len([x for x in sent if "message" in x]) == 3, "answers")
+        says = "\n----\n".join(x["message"] for x in sent if "message" in x)
+        self.assertIn("No session 7", says)
+        self.assertIn("**mk-x870**\n1. fixing", says)
+        self.assertIn("**mm-b850** (offline)\n2. docs", says)
+        self.assertIn("**drik-alarms**: alerts", says)
+        self.assertTrue(all(x["recipients"] == [PUB] and x["quote_author"] == ME for x in sent if "message" in x))
+        c.close()
+
     def test_routing_group_dm_and_unlisted(self):
         push(grp("in group"))
         push(dm(ME, "dm"))
