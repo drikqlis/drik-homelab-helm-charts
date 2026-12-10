@@ -303,9 +303,9 @@ async def router_upstream(r, w):
     head = await r.readuntil(b"\r\n\r\n")
     if head.startswith(b"GET /v1/attachments/"):
         w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nIMG")
-    elif head.startswith(b"POST /v2/send") or head.startswith(b"POST /v1/reactions"):
+    elif head.startswith((b"POST /v2/send", b"POST /v1/reactions", b"DELETE /v1/reactions")):
         n = next(int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length:"))
-        sent.append(json.loads(await r.readexactly(n)))
+        sent.append({**json.loads(await r.readexactly(n)), **({"_delete": True} if head.startswith(b"DELETE") else {})})
         out = json.dumps({"timestamp": str(5000 + len(sent))}).encode()
         w.write(b"HTTP/1.1 201 Created\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(out) + out)
     else:
@@ -431,6 +431,7 @@ class Router(unittest.TestCase):
         self.assertEqual(acked(), {})
         react(ts, "👍🏽")
         wait_for(lambda: "d1" in acked(), "ack")
+        wait_for(lambda: any(x.get("reaction") == "🔕" and x.get("timestamp") == ts for x in sent), "🔕 reaction")
         st = json.load(open(state))
         st["msgs"][0]["sent"] -= 86400  # a day later: Alertmanager's repeat sends nothing while acked
         json.dump(st, open(state, "w"))
@@ -439,6 +440,7 @@ class Router(unittest.TestCase):
         self.assertEqual(len(sent), n)
         react(ts, remove=True)
         wait_for(lambda: acked() == {}, "un-ack")
+        wait_for(lambda: any(x.get("_delete") and x.get("reaction") == "🔕" for x in sent), "🔕 removed")
         self.assertEqual(am(hook("firing")), 200)  # reminder again
         self.assertEqual(sent[-1]["message"], "🔴 **Disk**\n1")
         self.assertEqual(am(hook("firing", "2")), 200)  # changed (new label set): new message
