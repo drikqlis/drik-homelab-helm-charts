@@ -17,7 +17,6 @@ spec:
     metadata:
       annotations:
         {{- if .Values.proxy.enabled }}
-        checksum/proxy: {{ .Files.Get "files/auth-proxy.py" | sha256sum }}
         checksum/tokens: {{ .Values.proxy.tokens | toJson | sha256sum }}
         {{- end }}
         {{- with .Values.podAnnotations }}
@@ -39,7 +38,7 @@ spec:
       {{- if and .Values.proxy.enabled .Values.proxy.queue.enabled }}
       initContainers:
         - name: proxy-queue-dir
-          image: {{ .Values.proxy.image }}
+          image: {{ .Values.proxy.image | default (printf "ghcr.io/drikqlis/signal-cli-proxy:%s" .Chart.Version) }}
           command: ["mkdir", "-p", "/data/proxy-queue"]
           securityContext:
             runAsNonRoot: true
@@ -97,8 +96,7 @@ spec:
             {{- end }}
         {{- if .Values.proxy.enabled }}
         - name: proxy
-          image: {{ .Values.proxy.image }}
-          command: ["python3", "-I", "/proxy/auth-proxy.py"]
+          image: {{ .Values.proxy.image | default (printf "ghcr.io/drikqlis/signal-cli-proxy:%s" .Chart.Version) }}
           env:
             - name: PORT
               value: {{ .Values.proxy.port | quote }}
@@ -106,8 +104,6 @@ spec:
               value: {{ .Values.service.port | quote }}
             - name: TOKENS_FILE
               value: /etc/signal-cli-proxy/tokens.json
-            - name: PYTHONDONTWRITEBYTECODE
-              value: "1"
             {{- if .Values.proxy.queue.enabled }}
             - name: QUEUE_DIR
               value: /queue
@@ -135,9 +131,6 @@ spec:
           resources:
             {{- toYaml .Values.proxy.resources | nindent 12 }}
           volumeMounts:
-            - name: proxy-script
-              mountPath: /proxy
-              readOnly: true
             - name: proxy-tokens
               mountPath: /etc/signal-cli-proxy
               readOnly: true
@@ -149,9 +142,6 @@ spec:
         {{- end }}
       volumes:
         {{- if .Values.proxy.enabled }}
-        - name: proxy-script
-          configMap:
-            name: {{ include "signal-cli.fullname" . }}-proxy
         - name: proxy-tokens
           secret:
             {{- if not (or .Values.proxy.tokens .Values.proxy.tokensSecret) }}

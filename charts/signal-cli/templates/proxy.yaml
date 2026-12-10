@@ -1,15 +1,5 @@
 {{- if .Values.proxy.enabled }}
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "signal-cli.fullname" . }}-proxy
-  labels:
-    {{- include "signal-cli.labels" . | nindent 4 }}
-data:
-  auth-proxy.py: |-
-{{ .Files.Get "files/auth-proxy.py" | indent 4 }}
 {{- if .Values.proxy.tokens }}
----
 apiVersion: v1
 kind: Secret
 metadata:

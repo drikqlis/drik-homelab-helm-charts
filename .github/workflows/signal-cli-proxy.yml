@@ -1,0 +1,49 @@
+name: signal-cli proxy image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - charts/signal-cli/**
+      - images/signal-cli-proxy/**
+      - .github/workflows/signal-cli-proxy.yml
+  workflow_dispatch:
+
+jobs:
+  image:
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Test
+        working-directory: charts/signal-cli/files
+        run: python3 -I auth-proxy_test.py
+
+      - name: Version
+        id: version
+        run: echo "version=$(awk '/^version:/ {print $2}' charts/signal-cli/Chart.yaml)" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/signal-cli-proxy/Dockerfile
+          push: true
+          tags: ghcr.io/drikqlis/signal-cli-proxy:${{ steps.version.outputs.version }}
