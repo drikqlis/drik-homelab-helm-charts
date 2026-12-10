@@ -28,6 +28,14 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
                                                    alerts: no more reminders until they resolve, the bot reacts 🔕
                                                    (removing the 👍 undoes both). Without router mode: firing ones sent, resolved ones
                                                    as one 🟢 message.
+                                                   Owners' commands there (router mode + agent bus; ALARM_HELP):
+                                                   🔍/🚀/🥧 on an alert, quote + text, /i start a Claude/agy/pi
+                                                   session (frame "start") on the first online PC of the rule's
+                                                   "start_on" (else any online drikbot PC); /<n> sends to session n;
+                                                   the prompt carries the alerts (asked-about, other open, acked).
+                                                   ⏳ on the trigger, ✉️ when the PC reports (POST
+                                                   /v1/agents/status). /l, /h answered here. The sessions answer in
+                                                   their PC's own chat: this number never sees them.
   A group is a recipient like a number ("group.<id>", as /v1/groups lists it).
   {"name": "admin", "admin": true}  everything
 Router mode ($QUEUE_DIR set; otherwise receive is piped as above): the proxy keeps one websocket to rest-api per number
@@ -46,7 +54,8 @@ rule label, else name; keep labels unique) message each other. Every /v1/agents/
        shared by all PCs (lowest free; kept while the PC lists it; a freed number waits 30 min; a PC silent for a
        day frees all of its numbers; $QUEUE_DIR/agents-numbers.json), so the same n names the same session in
        every chat.
-  GET  /v1/agents/sessions  200 {"pcs": [{"pc", "online", "updated", "sessions"}]}: every agents rule that published
+       Optional "list": the PC's /l text (<= 6000 chars, kept until the next one), shown by drik-alarms /l.
+  GET  /v1/agents/sessions  200 {"pcs": [{"pc", "online", "updated", "list", "sessions"}]}: every agents rule that published
        in the last 10 min (older lists are dropped); online = that rule has a websocket client attached; each
        session carries its "n".
   POST /v1/agents/send      {"to": {"pc", "session"}, "from": {"session", "title"}, "text"} (text <= 16 KB) queues
@@ -54,6 +63,10 @@ rule label, else name; keep labels unique) message each other. Every /v1/agents/
        (must have agents, else 404; its own PC is fine), like any routed message (ids, replay, live push; no offline
        notice). from.pc is the sender's PC name (set here, not by the client). 200 {"id", "online"}. 60 sends per
        10 min per sending rule, then 429. The target needs receive (websocket) to get them.
+  POST /v1/agents/status    {"id", "emoji": "⏳"|"✉️"}: the PC that got a drik-alarms frame (id) reports it; the alert
+       bot reacts so on the user's trigger. 204; 404 for unknown ids or another PC's frame. Frames from drik-alarms:
+       {"agent": {"start": {"harness", "prompt"}, "from": {"pc": "drik-alarms", "user": true, ...}, "id"}} (new
+       session) or the send shape with from.user (to an existing session).
   Errors: 400 bad JSON/fields, 404 unknown PC or endpoint, 405 wrong method, 413 too large, 503 not in router mode.
 GET /v1/health needs no token (probes). Anything else: 403. Client sends "Authorization: Bearer <token>".
 One request per connection (Connection: close upstream), so nothing unchecked can follow a checked request.
@@ -261,6 +274,131 @@ async def alert_ack(number, conv, source, ts, remove):
                             print(f"ack reaction failed for {ts}", flush=True)
 
 
+ALARM_HARNESS = {"\U0001F50D": "claude", "\U0001F680": "agy", "\U0001F967": "pi"}  # 🔍 🚀 🥧
+ALARM_HELP = """**drik-alarms**: alerts from the homelab monitoring. Sessions answer in their PC's group, never here.
+👍 on an alert: ack it (no reminders until it resolves)
+🔍 / 🚀 / 🥧 on an alert: a new Claude / agy / pi session looks into it and the other open alerts
+quote an alert + text: a new Claude session with your text (begin with `agy:` or `pi:` for those)
+quote an alert + `/3 text`: to session 3, with that alert
+`/i [agy:|pi:] [text]`: a new session for all open alerts
+`/3 text`: to session 3, with all open alerts
+`/l`: sessions on every PC (the same numbers as everywhere)
+`/h`: this help"""
+pending = {}  # agent frame id -> where its ⏳/✉️ goes: {"pc", "number", "conv", "author", "ts", "t"}
+
+
+def alarm_rule(number, conv, source):
+    """The alertmanager rule whose bot number and conversation these are, if source is one of its owners."""
+    return next((r for r in rules() if r.get("number") == number and "alertmanager" in (r.get("allow") or ())
+                 and conv in (r.get("recipients") or ()) and source in (r.get("owners") or ())), None)
+
+
+def alarm_context(st, focus=None):
+    """The alerts for the session: the asked-about message first, then the other open ones, acked ones as known."""
+    def line(m, fp):
+        s, d = m["alerts"][fp]
+        return f"- {m['title']}: {s}" + (f" ({d})" if d else "")
+    asked = [line(m, fp) + (" [resolved]" if fp in m["done"] else " [acked by the user]" if fp in st["acked"] else "")
+             for m in [focus] if m for fp in m["alerts"]]
+    rest = [(m, fp) for m in st["msgs"] if m is not focus for fp in m["alerts"] if fp not in m["done"]]
+    parts = [("Asked about:\n" if asked else "") + "\n".join(asked),
+             ("Other open alerts:\n" if focus else "Open alerts:\n") + "\n".join(line(m, fp) for m, fp in rest if fp not in st["acked"]),
+             "Acked by the user (known, still firing):\n" + "\n".join(line(m, fp) for m, fp in rest if fp in st["acked"])]
+    return "\n\n".join(p for p in parts if not p.endswith(":\n")) or "No open alerts right now."
+
+
+def alarm_prompt(text, st, focus=None):
+    p = (f"[From drik-alarms] {text or 'Look into these alerts.'}\n\nHomelab alert triage: read docs/alert-triage.md "
+         "in the drik-homelab repo first and follow it (investigate read-only, change nothing).\n\n" + alarm_context(st, focus))
+    return p.encode()[:AGENT_TEXT].decode(errors="ignore")
+
+
+def start_pc(rule):
+    """Where a new session starts: the first online PC in the rule's start_on, else any online one (PCs that run
+    drikbot: they publish sessions); nobody online: the first of start_on (it gets it when it reconnects)."""
+    pcs = {pc_of(r): r for r in rules() if has_agents(r) and r["name"] in published}
+    order = [p for p in rule.get("start_on") or [] if p in pcs] + sorted(p for p in pcs if p not in (rule.get("start_on") or []))
+    online = [p for p in order if clients.get(pcs[p]["name"])]
+    first = next((r for r in rules() for p in (rule.get("start_on") or [])[:1] if has_agents(r) and pc_of(r) == p), None)
+    return pcs[online[0]] if online else first or (pcs[order[0]] if order else None)
+
+
+async def alarm_say(rule, conv, text, quote=None):
+    body = {"number": rule["number"], "recipients": [conv], "message": text, "text_mode": "styled"}
+    if quote:
+        body.update(quote_timestamp=quote[1], quote_author=quote[0])
+    return await upstream_call("POST", "/v2/send", body)
+
+
+async def alarm_react(number, conv, author, ts, emoji):
+    body = {"reaction": emoji, "recipient": conv, "target_author": author, "timestamp": ts}
+    if (await upstream_call("POST", f"/v1/reactions/{number}", body))[0] >= 300:
+        print(f"alarm reaction failed for {ts}", flush=True)
+
+
+async def alarm_frame(rule, conv, target, frame, status_on):
+    """Queue an agent frame (start / message) for target's PC; ⏳ on status_on (author, ts) until drikbot reports."""
+    eid = new_id()
+    pending[eid] = {"pc": pc_of(target), "number": rule["number"], "conv": conv, "author": status_on[0],
+                    "ts": status_on[1], "t": time.time()}
+    for k in [k for k, v in pending.items() if time.time() - v["t"] > 86400]:
+        del pending[k]
+    enqueue(target, None, None, {"agent": {**frame, "id": eid}}, eid)
+    await alarm_react(rule["number"], conv, *status_on, "⏳")
+
+
+def alarm_list():
+    out = []
+    for p in agent_list():
+        rows = p.get("list") or "\n".join(f"{x.get('n')}. {x['title']}" for x in p["sessions"]) or "none running"
+        out.append(f"**{p['pc']}**" + ("" if p["online"] else " (offline)") + "\n" + rows)
+    return "\n\n".join(out) or "No PC has published its sessions in the last 10 min."
+
+
+async def alarm_command(rule, env):
+    """The owner in drik-alarms: 🔍/🚀/🥧 on an alert, quote + text, /i, /<n>, /l, /h (ALARM_HELP)."""
+    dm, number, conv = env["dataMessage"], rule["number"], conversation(env)
+    me, my_ts = env.get("sourceNumber"), env.get("timestamp")
+    r, quote, text = dm.get("reaction"), dm.get("quote") or {}, (dm.get("message") or "").strip()
+    async with ALERTS_LOCK:
+        st = alert_state(rule)[1]
+    by_ts = {m.get("ts"): m for m in st["msgs"]}
+    user = {"pc": "drik-alarms", "session": "", "title": "the user via drik-alarms", "user": True}
+    if r:
+        h = next((h for e, h in ALARM_HARNESS.items() if str(r.get("emoji", "")).startswith(e)), None)
+        focus = by_ts.get(r.get("targetSentTimestamp"))
+        if not h or not focus or r.get("isRemove") or (r.get("targetAuthorNumber") or r.get("targetAuthor")) != number:
+            return
+        target = start_pc(rule)
+        if not target:
+            return await alarm_say(rule, conv, "Not started: no PC runs drikbot.", (number, focus["ts"]))
+        return await alarm_frame(rule, conv, target, {"start": {"harness": h, "prompt": alarm_prompt("", st, focus)},
+                                                      "from": user}, (number, focus["ts"]))
+    focus = by_ts.get(quote.get("id"))
+    n = re.match(r"/(\d+)\b\s*(.*)$", text, re.S)
+    if n:
+        k = next((k for k, v in numbers_state()["n"].items() if v == int(n[1])), None)
+        target = k and next((r for r in rules() if has_agents(r) and pc_of(r) == k.rpartition("/")[0]), None)
+        if not target:
+            return await alarm_say(rule, conv, f"No session {n[1]}. `/l` lists them.", (me, my_ts))
+        return await alarm_frame(rule, conv, target, {"from": user, "to": {"pc": pc_of(target), "session": k.rpartition("/")[2]},
+                                                      "text": alarm_prompt(n[2].strip(), st, focus)}, (me, my_ts))
+    if re.match(r"/(l|list)\b", text, re.I):
+        return await alarm_say(rule, conv, alarm_list(), (me, my_ts))
+    i = re.match(r"/i\b\s*(?:(claude|agy|pi):\s*)?(.*)$", text, re.S | re.I)
+    q = focus and not text.startswith("/") and re.match(r"(?:(claude|agy|pi):\s*)?(.*)$", text, re.S | re.I)
+    if (i or q) and text:
+        target = start_pc(rule)
+        if not target:
+            return await alarm_say(rule, conv, "Not started: no PC runs drikbot.", (me, my_ts))
+        m = i or q
+        return await alarm_frame(rule, conv, target, {"start": {"harness": (m[1] or "claude").lower(),
+                                                                "prompt": alarm_prompt(m[2].strip(), st, None if i else focus)},
+                                                      "from": user}, (me, my_ts))
+    if text:
+        await alarm_say(rule, conv, ALARM_HELP, (me, my_ts))
+
+
 def rules():
     try:
         return list(json.load(open(TOKENS_FILE)).values())
@@ -365,6 +503,8 @@ def route(number, msg):
     if isinstance(r, dict) and str(r.get("emoji", "")).startswith("👍") \
             and (r.get("targetAuthorNumber") or r.get("targetAuthor")) == number:
         spawn(alert_ack(number, conv, env.get("sourceNumber"), r.get("targetSentTimestamp"), bool(r.get("isRemove"))))
+    elif isinstance(env.get("dataMessage"), dict) and (alarm := alarm_rule(number, conv, env.get("sourceNumber"))):
+        spawn(alarm_command(alarm, env))
     for rule in rules():
         if rule.get("admin") or (rule.get("number") == number and can_receive(rule) and conv in (rule.get("recipients") or [])):
             enqueue(rule, number, conv, msg)
@@ -479,6 +619,7 @@ async def serve_client(cr, cw, name, key, after):
 # --- agent bus ---
 AGENT_BODY, AGENT_TEXT, AGENT_TTL, AGENT_SESSIONS = 64 << 10, 16 << 10, 600, 64
 SESSION_CAPS = {"id": 128, "harness": 128, "title": 200, "cwd": 300, "status": 128}
+LIST_CAP = 6000  # the PC's /l text (drik-alarms shows it)
 RATE, RATE_WINDOW = 60, 600  # sends per window (s) per sending rule
 published = {}  # rule name -> {"updated": epoch, "sessions": [...]}
 sends = {}  # rule name -> deque of send times
@@ -562,9 +703,9 @@ def agents(method, path, body, rule):
     if not QUEUE_DIR:
         return 503, "Service Unavailable", None
     what = path[len("/v1/agents/"):]
-    if what not in ("sessions", "send"):
+    if what not in ("sessions", "send", "status"):
         return 404, "Not Found", None
-    if (what, method) not in (("sessions", "GET"), ("sessions", "PUT"), ("send", "POST")):
+    if (what, method) not in (("sessions", "GET"), ("sessions", "PUT"), ("send", "POST"), ("status", "POST")):
         return 405, "Method Not Allowed", None
     if method == "GET":
         return 200, "OK", {"pcs": agent_list()}
@@ -573,13 +714,24 @@ def agents(method, path, body, rule):
         b = json.loads(body)
         if not isinstance(b, dict):
             raise ValueError("body")
+        if what == "status":
+            p, emoji = pending.get(b.get("id")), b.get("emoji")
+            if emoji not in ("⏳", "✉️"):
+                raise ValueError("emoji")
+            if not p or p["pc"] != pc_of(rule):
+                return 404, "Not Found", None
+            spawn(alarm_react(p["number"], p["conv"], p["author"], p["ts"], emoji))
+            return 204, "No Content", None
         if what == "sessions":
             ss = b.get("sessions")
             if not isinstance(ss, list) or not all(isinstance(x, dict) for x in ss):
                 raise ValueError("sessions")
             if len(ss) > AGENT_SESSIONS:
                 raise TooLarge("sessions")
-            published[name] = {"updated": int(time.time()),
+            lst = b.get("list", (published.get(name) or {}).get("list", ""))
+            if not isinstance(lst, str):
+                raise ValueError("list")
+            published[name] = {"updated": int(time.time()), "list": lst[:LIST_CAP],
                                "sessions": [{k: text_field(x, k, n) for k, n in SESSION_CAPS.items()} for x in ss]}
             ids = list(dict.fromkeys(x["id"] for x in published[name]["sessions"] if x["id"]))
             return 200, "OK", {"numbers": number_sessions(pc_of(rule), ids)}
