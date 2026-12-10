@@ -581,8 +581,8 @@ class Router(unittest.TestCase):
     def test_agents_publish_and_list(self):
         sessions = [{"id": "s1", "harness": "claude", "title": "t" * 300, "cwd": None, "status": "busy", "x": 1},
                     {"id": "s2", "harness": "codex", "title": "two", "cwd": "/home/u/" + "d" * 400, "status": "idle"}]
-        self.assertEqual(self.api("PUT", "/v1/agents/sessions", {"sessions": sessions}), (204, None))
-        self.assertEqual(self.api("PUT", "/v1/agents/sessions", {"sessions": []}, token=AY), (204, None))
+        self.assertEqual(self.api("PUT", "/v1/agents/sessions", {"sessions": sessions})[0], 200)
+        self.assertEqual(self.api("PUT", "/v1/agents/sessions", {"sessions": []}, token=AY), (200, {"numbers": {}}))
         code, out = self.api("GET", "/v1/agents/sessions", token=AY)
         self.assertEqual(code, 200)
         pcs = {p["pc"]: p for p in out["pcs"]}
@@ -592,15 +592,32 @@ class Router(unittest.TestCase):
         self.assertFalse(x["online"])
         self.assertLessEqual(abs(x["updated"] - time.time()), 5)
         self.assertEqual(x["sessions"][0], {"id": "s1", "harness": "claude", "title": "t" * 200, "cwd": "",
-                                            "status": "busy"})
+                                            "status": "busy", "n": x["sessions"][0]["n"]})
         self.assertEqual(len(x["sessions"][1]["cwd"]), 300)
         self.assertEqual(pcs["mm-b850"]["sessions"], [])
         c = WS(AX)
         self.assertTrue({p["pc"]: p for p in self.api("GET", "/v1/agents/sessions")[1]["pcs"]}["mk-x870"]["online"])
         c.close()
-        self.assertEqual(self.api("PUT", "/v1/agents/sessions", {"sessions": sessions[1:]}), (204, None))  # replaces
+        self.assertEqual(self.api("PUT", "/v1/agents/sessions", {"sessions": sessions[1:]})[0], 200)  # replaces
         self.assertEqual([s["id"] for s in {p["pc"]: p for p in self.api("GET", "/v1/agents/sessions")[1]["pcs"]}
                           ["mk-x870"]["sessions"]], ["s2"])
+
+    def test_agents_shared_numbers(self):
+        put = lambda ids, tok=AX: self.api("PUT", "/v1/agents/sessions",
+                                           {"sessions": [{"id": i, "title": i} for i in ids]}, token=tok)[1]["numbers"]
+        self.assertEqual(put(["a", "b"]), {"a": 1, "b": 2})
+        self.assertEqual(put(["c"], AY), {"c": 3})  # unique across PCs
+        self.assertEqual(put(["b", "a", "d"]), {"a": 1, "b": 2, "d": 4})  # kept, whatever the order
+        self.assertEqual(put(["b", "d"]), {"b": 2, "d": 4})  # a ended: 1 is freed ...
+        self.assertEqual(put(["c", "e"], AY), {"c": 3, "e": 5})  # ... but waits before it is reused
+        pcs = {p["pc"]: p for p in self.api("GET", "/v1/agents/sessions")[1]["pcs"]}
+        self.assertEqual({x["id"]: x["n"] for p in pcs.values() for x in p["sessions"]}, {"b": 2, "d": 4, "c": 3, "e": 5})
+        st = json.load(open(os.path.join(self.q, "agents-numbers.json")))
+        st["freed"] = {k: v - 3600 for k, v in st["freed"].items()}
+        st["seen"]["mm-b850"] -= 2 * 86400  # mm-b850 silent for 2 days: its numbers go too
+        json.dump(st, open(os.path.join(self.q, "agents-numbers.json"), "w"))
+        self.assertEqual(put(["b", "d", "f"]), {"b": 2, "d": 4, "f": 1})
+        self.assertEqual(put(["g"], AY), {"g": 6})  # 3 and 5 were freed just now
 
     def test_agents_send_online_and_no_spoofing(self):
         c = WS(AY)

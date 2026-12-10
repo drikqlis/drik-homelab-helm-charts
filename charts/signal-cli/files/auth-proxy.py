@@ -42,9 +42,13 @@ Agent bus (router mode, allow "agents"; admin too): coding-agent sessions on dif
 rule label, else name; keep labels unique) message each other. Every /v1/agents/ endpoint needs agents (else 403):
   PUT  /v1/agents/sessions  {"sessions": [{"id", "harness", "title", "cwd", "status"}]} replaces this PC's list (in
        memory, lost on restart: clients re-publish every few minutes). <= 64 sessions, body <= 64 KB, strings cut to
-       id/harness/status 128, title 200, cwd 300. 204.
+       id/harness/status 128, title 200, cwd 300. 200 {"numbers": {"<id>": n}}: every session gets a number
+       shared by all PCs (lowest free; kept while the PC lists it; a freed number waits 30 min; a PC silent for a
+       day frees all of its numbers; $QUEUE_DIR/agents-numbers.json), so the same n names the same session in
+       every chat.
   GET  /v1/agents/sessions  200 {"pcs": [{"pc", "online", "updated", "sessions"}]}: every agents rule that published
-       in the last 10 min (older lists are dropped); online = that rule has a websocket client attached.
+       in the last 10 min (older lists are dropped); online = that rule has a websocket client attached; each
+       session carries its "n".
   POST /v1/agents/send      {"to": {"pc", "session"}, "from": {"session", "title"}, "text"} (text <= 16 KB) queues
        {"agent": {"from": {"pc", "session", "title"}, "to": {...}, "text", "id"}} for the rule whose PC name is to.pc
        (must have agents, else 404; its own PC is fine), like any routed message (ids, replay, live push; no offline
@@ -502,11 +506,52 @@ def text_field(d, key, n):
     return v[:n]
 
 
+NUMBER_REUSE, NUMBER_PC_GONE = 1800, 86400  # a freed number waits; a PC silent this long frees its numbers
+
+
+def numbers_state():
+    try:
+        st = json.load(open(os.path.join(QUEUE_DIR, "agents-numbers.json")))
+        if not all(isinstance(st.get(k), dict) for k in ("n", "freed", "seen")):
+            raise ValueError
+        return st
+    except (OSError, ValueError, AttributeError, TypeError):  # TypeError: no QUEUE_DIR
+        return {"n": {}, "freed": {}, "seen": {}}
+
+
+def number_sessions(pc, ids):
+    """Shared numbers for this PC's sessions (pc/id -> n): ids kept, the PC's others freed, new ones get the lowest
+    number nobody holds or freed in the last NUMBER_REUSE s. {id: n}."""
+    st, now = numbers_state(), int(time.time())
+    st["seen"][pc] = now
+    gone = {p for p, t in st["seen"].items() if now - t > NUMBER_PC_GONE}
+    live = {f"{pc}/{i}" for i in ids}
+    for k, n in list(st["n"].items()):
+        if (k.startswith(pc + "/") and k not in live) or k.rpartition("/")[0] in gone:
+            del st["n"][k]
+            st["freed"][str(n)] = now
+    st["seen"] = {p: t for p, t in st["seen"].items() if p not in gone}
+    st["freed"] = {n: t for n, t in st["freed"].items() if now - t < NUMBER_REUSE}
+    used = set(st["n"].values()) | {int(n) for n in st["freed"]}
+    for i in ids:
+        if f"{pc}/{i}" not in st["n"]:
+            n = next(n for n in range(1, len(used) + 2) if n not in used)
+            st["n"][f"{pc}/{i}"] = n
+            used.add(n)
+    path = os.path.join(QUEUE_DIR, "agents-numbers.json")
+    with open(path + ".tmp", "w") as f:
+        json.dump(st, f)
+    os.replace(path + ".tmp", path)
+    return {i: st["n"][f"{pc}/{i}"] for i in ids}
+
+
 def agent_list():
     old = time.time() - AGENT_TTL
     for n in [n for n, p in published.items() if p["updated"] < old]:
         del published[n]
-    return sorted(({"pc": pc_of(r), "online": bool(clients.get(r["name"])), **published[r["name"]]}
+    nums = numbers_state()["n"]
+    return sorted(({"pc": pc_of(r), "online": bool(clients.get(r["name"])), **published[r["name"]],
+                    "sessions": [{**x, "n": nums.get(f"{pc_of(r)}/{x['id']}")} for x in published[r["name"]]["sessions"]]}
                    for r in rules() if has_agents(r) and r["name"] in published), key=lambda p: p["pc"])
 
 
@@ -536,7 +581,8 @@ def agents(method, path, body, rule):
                 raise TooLarge("sessions")
             published[name] = {"updated": int(time.time()),
                                "sessions": [{k: text_field(x, k, n) for k, n in SESSION_CAPS.items()} for x in ss]}
-            return 204, "No Content", None
+            ids = list(dict.fromkeys(x["id"] for x in published[name]["sessions"] if x["id"]))
+            return 200, "OK", {"numbers": number_sessions(pc_of(rule), ids)}
         to, frm, text = b.get("to"), b.get("from") or {}, b.get("text")
         if not isinstance(to, dict) or not isinstance(frm, dict) or not isinstance(text, str) or not text \
                 or not isinstance(to.get("pc"), str) or not to["pc"]:
