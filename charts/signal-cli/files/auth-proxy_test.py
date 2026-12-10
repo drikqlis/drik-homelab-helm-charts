@@ -206,40 +206,44 @@ class Proxy(unittest.TestCase):
             self.assertEqual(s.recv(100), b"echo:ping")
         self.assertIn(b"Connection: Upgrade", seen[0])
 
-    def test_alertmanager_firing_lines_only_resolved_text_without_router(self):
+    def test_alertmanager_format_without_router(self):
         hook = {"groupKey": "g", "alerts": [
-            {"status": "resolved", "fingerprint": "a", "labels": {"alertname": "A"}, "annotations": {"summary": "a ok"}},
-            {"status": "firing", "fingerprint": "b", "labels": {"alertname": "B"}, "annotations": {}},
-            {"status": "firing", "fingerprint": "c", "labels": {"alertname": "C"}, "annotations": {"summary": "c: broken"}}]}
+            {"status": "firing", "fingerprint": "b", "labels": {"alertname": "DiskErrorsGrowing"}, "annotations": {}},
+            {"status": "firing", "fingerprint": "c", "labels": {"alertname": "C"},
+             "annotations": {"summary": "c: broken", "description": "disk x"}}]}
         self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ALM), 200)
         head, _, body = seen[0].partition(b"\r\n\r\n")
         self.assertTrue(head.startswith(b"POST /v2/send "))
         self.assertNotIn(b"4lm", head)
-        self.assertEqual(json.loads(body), {"number": BOT, "recipients": [G], "message": "Alert: B\nAlert: c: broken"})
-        for a in hook["alerts"]:
-            a["status"] = "resolved"
+        self.assertEqual(json.loads(body), {"number": BOT, "recipients": [G], "text_mode": "styled",
+                                            "message": "🔴 **Disk errors growing**\n🔴 DiskErrorsGrowing\n\n🔴 c: broken\n*disk x*"})
+        hook = {"alerts": [{"status": "resolved", "labels": {"alertname": "A"}, "annotations": {"summary": "a", "title": "Thing"}}]}
         self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ALM), 200)
-        self.assertEqual(json.loads(seen[1].partition(b"\r\n\r\n")[2])["message"], "Resolved: a ok\nResolved: B\nResolved: c: broken")
+        self.assertEqual(json.loads(seen[1].partition(b"\r\n\r\n")[2])["message"], "🟢 **Thing**\na")
 
-    def test_alertmanager_tick_when_group_resolved(self):
+    def test_alertmanager_router_dots_repeat_and_tick(self):
         am = lambda hook: http(PXQ, "POST", "/v1/alertmanager", hook, token=ALM)[0]
-        alert = lambda fp, st: {"status": st, "fingerprint": fp, "labels": {"alertname": fp}}
+        alert = lambda fp, st: {"status": st, "fingerprint": fp, "labels": {"alertname": "X"}, "annotations": {"summary": fp}}
         bodies = lambda: [(h.split(b" ")[1].decode(), json.loads(b)) for h, _, b in (x.partition(b"\r\n\r\n") for x in seen)]
         self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing")]}), 200)
-        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing"), alert("b", "firing")]}), 200)  # new: b
-        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing"), alert("b", "resolved")]}), 200)  # nothing
-        self.assertEqual(len(seen), 2)
-        ts = [1001, 1002]  # what the fake upstream answered to the two sends
-        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "resolved"), alert("b", "resolved")]}), 200)
-        sent = bodies()
-        self.assertEqual([p for p, _ in sent], ["/v2/send", "/v2/send"] + [f"/v1/reactions/{BOT}"] * 4)
-        self.assertEqual(sent[1][1]["message"], "Alert: a\nAlert: b")
-        self.assertEqual(sorted((b["timestamp"], b["recipient"]) for _, b in sent[2:]),
-                         sorted((t, r) for t in ts for r in (G, ME)))
-        self.assertTrue(all(b["reaction"] == "✅" and b["target_author"] == BOT for _, b in sent[2:]))
-        self.assertEqual(json.load(open(os.path.join(self.q, "alm.alerts.json"))), {})
-        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "resolved")]}), 200)  # forgotten: text
-        self.assertEqual(bodies()[-1], ("/v2/send", {"number": BOT, "recipients": [G, ME], "message": "Resolved: a"}))
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing"), alert("b", "firing")]}), 200)  # only b is new
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing"), alert("b", "firing")]}), 200)  # repeat: shown
+        self.assertEqual([b["message"] for _, b in bodies()], ["🔴 **X**\na", "🔴 **X**\nb"])
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "firing"), alert("b", "resolved")]}), 200)
+        self.assertEqual(bodies()[-1][1], {"number": BOT, "recipients": [G, ME], "text_mode": "styled",
+                                           "message": "🟢 **X**\nb", "edit_timestamp": 1002})
+        state = os.path.join(self.q, "alm.alerts.json")
+        st = json.load(open(state))
+        st["msgs"][0]["sent"] -= 86400  # a's message is too old to edit: ✅ once resolved
+        json.dump(st, open(state, "w"))
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "resolved")]}), 200)
+        sent = bodies()[-2:]
+        self.assertEqual(sorted((p, b["recipient"], b["timestamp"], b["reaction"]) for p, b in sent),
+                         [(f"/v1/reactions/{BOT}", r, 1001, "✅") for r in sorted([G, ME])])
+        self.assertEqual(json.load(open(state)), {"msgs": [], "acked": {}})
+        n = len(seen)
+        self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "resolved")]}), 200)  # forgotten: nothing
+        self.assertEqual(len(seen), n)
 
     def test_alertmanager_needs_permission_and_alerts(self):
         hook = {"alerts": [{"status": "firing", "labels": {"alertname": "A"}}]}
@@ -261,7 +265,8 @@ class Proxy(unittest.TestCase):
 # --- router mode: fake rest-api that pushes receive frames and records POST /v2/send ---
 RUP, RPX = free_port(), free_port()
 RA, RB, RC, RN = "t-ra", "t-rb", "t-rc", "t-rn"
-AX, AY, AS = "t-ax", "t-ay", "t-as"  # agent bus: PCs mk-x870, mm-b850, "as" (no label: name)
+AX, AY, AS = "t-ax", "t-ay", "t-as"
+RM = "t-rm"  # alertmanager rule on the public group  # agent bus: PCs mk-x870, mm-b850, "as" (no label: name)
 sent, subs, loop_box = [], [], []  # recorded notices, websocket writers attached, the fake's event loop
 GID = "int-group-id"
 PUB = "group." + base64.b64encode(GID.encode()).decode()
@@ -298,10 +303,11 @@ async def router_upstream(r, w):
     head = await r.readuntil(b"\r\n\r\n")
     if head.startswith(b"GET /v1/attachments/"):
         w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nIMG")
-    elif head.startswith(b"POST /v2/send"):
+    elif head.startswith(b"POST /v2/send") or head.startswith(b"POST /v1/reactions"):
         n = next(int(l.split(b":")[1]) for l in head.split(b"\r\n") if l.lower().startswith(b"content-length:"))
         sent.append(json.loads(await r.readexactly(n)))
-        w.write(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        out = json.dumps({"timestamp": str(5000 + len(sent))}).encode()
+        w.write(b"HTTP/1.1 201 Created\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(out) + out)
     else:
         w.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
         w.write(wsframe(b"x", 9))  # ping: the proxy must pong with a masked frame
@@ -382,7 +388,7 @@ class Router(unittest.TestCase):
             (RN, rule("rn", [ME], allow=["send"])), (ADMIN, {"name": "admin", "admin": True}),
             (AX, rule("ax", [], label="mk-x870", allow=["send", "receive", "agents"])),
             (AY, rule("ay", [], label="mm-b850", allow=["receive", "agents", "attachments"])),
-            (AS, rule("as", [], allow=["agents"]))]},
+            (AS, rule("as", [], allow=["agents"])), (RM, rule("rm", [PUB], allow=["alertmanager"], owners=[ME]))]},
                   open(cls.tokens, "w"))
         cls.q = os.path.join(cls.dir, "queue")
         cls.p = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "auth-proxy.py")],
@@ -405,6 +411,38 @@ class Router(unittest.TestCase):
                 return [json.loads(l) for l in f]
         except OSError:
             return []
+
+    def test_alert_ack_with_thumbs_up(self):
+        am = lambda hook: http(RPX, "POST", "/v1/alertmanager", hook, token=RM)[0]
+        hook = lambda st, count="1": {"groupKey": "k", "alerts": [
+            {"status": st, "fingerprint": "d" + count, "labels": {"alertname": "Disk"}, "annotations": {"summary": count}}]}
+        react = lambda ts, emoji="👍", author=BOT, remove=False, src=ME: push({"envelope": {"sourceNumber": src, "dataMessage": {
+            "groupInfo": {"groupId": GID}, "reaction": {"emoji": emoji, "targetAuthorNumber": author,
+                                                         "targetSentTimestamp": ts, "isRemove": remove}}}, "account": BOT})
+        state = os.path.join(self.q, "rm.alerts.json")
+        acked = lambda: json.load(open(state))["acked"]
+        self.assertEqual(am(hook("firing")), 200)
+        ts = int(json.load(open(state))["msgs"][0]["ts"])
+        react(ts, "👎")
+        react(ts, author=OTHER)  # someone else's message
+        react(ts + 1)  # not an alert message
+        react(ts, src=OTHER)  # not an owner
+        time.sleep(0.5)
+        self.assertEqual(acked(), {})
+        react(ts, "👍🏽")
+        wait_for(lambda: "d1" in acked(), "ack")
+        st = json.load(open(state))
+        st["msgs"][0]["sent"] -= 86400  # a day later: Alertmanager's repeat sends nothing while acked
+        json.dump(st, open(state, "w"))
+        n = len(sent)
+        self.assertEqual(am(hook("firing")), 200)
+        self.assertEqual(len(sent), n)
+        react(ts, remove=True)
+        wait_for(lambda: acked() == {}, "un-ack")
+        self.assertEqual(am(hook("firing")), 200)  # reminder again
+        self.assertEqual(sent[-1]["message"], "🔴 **Disk**\n1")
+        self.assertEqual(am(hook("firing", "2")), 200)  # changed (new label set): new message
+        self.assertEqual(sent[-1]["message"], "🔴 **Disk**\n2")
 
     def test_routing_group_dm_and_unlisted(self):
         push(grp("in group"))
