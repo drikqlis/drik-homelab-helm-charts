@@ -240,7 +240,7 @@ class Proxy(unittest.TestCase):
         sent = bodies()[-2:]
         self.assertEqual(sorted((p, b["recipient"], b["timestamp"], b["reaction"]) for p, b in sent),
                          [(f"/v1/reactions/{BOT}", r, 1001, "✅") for r in sorted([G, ME])])
-        self.assertEqual(json.load(open(state)), {"msgs": [], "acked": {}})
+        self.assertEqual(json.load(open(state)), {"msgs": [], "acked": {}, "gone": {}})
         n = len(seen)
         self.assertEqual(am({"groupKey": "k", "alerts": [alert("a", "resolved")]}), 200)  # forgotten: nothing
         self.assertEqual(len(seen), n)
@@ -445,6 +445,20 @@ class Router(unittest.TestCase):
         self.assertEqual(sent[-1]["message"], "🔴 **Disk**\n1")
         self.assertEqual(am(hook("firing", "2")), 200)  # changed (new label set): new message
         self.assertEqual(sent[-1]["message"], "🔴 **Disk**\n2")
+        ts2 = int(json.load(open(state))["msgs"][-1]["ts"])
+        react(ts2)
+        wait_for(lambda: "d2" in acked(), "ack d2")
+        self.assertEqual(am(hook("resolved", "2")), 200)
+        self.assertIn("d2", acked())
+        n = len(sent)
+        self.assertEqual(am(hook("firing", "2")), 200)  # back within 1 h (e.g. vmalert restart): still acked, nothing sent
+        self.assertEqual((len(sent), json.load(open(state))["gone"]), (n, {}))
+        self.assertEqual(am(hook("resolved", "2")), 200)
+        st = json.load(open(state))
+        st["gone"]["d2"] -= 3601  # resolved for over an hour: the ack ends
+        json.dump(st, open(state, "w"))
+        self.assertEqual(am(hook("firing", "2")), 200)
+        self.assertEqual((sent[-1]["message"], acked()), ("🔴 **Disk**\n2", {}))
 
     def test_alarm_commands(self):
         am = lambda key, fp, s: http(RPX, "POST", "/v1/alertmanager", {"groupKey": key, "alerts": [

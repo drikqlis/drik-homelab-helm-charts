@@ -25,7 +25,8 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
                                                    reaction once all of it is resolved; alerts already shown in the
                                                    last 20 h are not sent again (Alertmanager's repeat is the
                                                    reminder). A 👍 from a number in the rule's "owners" (none: no acks) on such a message acks its
-                                                   alerts: no more reminders until they resolve, the bot reacts 🔕
+                                                   alerts: no more reminders until they resolve (the same alert firing again
+                                                   within 1 h of resolving stays acked), the bot reacts 🔕
                                                    (removing the 👍 undoes both). Without router mode: firing ones sent, resolved ones
                                                    as one 🟢 message.
                                                    Owners' commands there (router mode + agent bus; ALARM_HELP):
@@ -133,6 +134,7 @@ def allowed(method, path, body, rule):
 ALERT_REPEAT = 20 * 3600  # an alert shown more recently is not sent again
 EDIT_WINDOW = 23 * 3600 + 50 * 60  # Signal accepts edits for 24 h after sending, 10 per message
 MAX_EDITS = 10
+ACK_GRACE = 3600  # an acked alert that fires again this soon after resolving (restart blip) stays acked
 
 
 def alert_record(a):
@@ -156,13 +158,15 @@ def alert_state(rule):
     now = time.time()
     try:
         st = json.load(open(path))
-        msgs, acked = st["msgs"], st["acked"]
-        if not isinstance(msgs, list) or not isinstance(acked, dict):
+        msgs, acked, gone = st["msgs"], st["acked"], st.get("gone", {})
+        if not isinstance(msgs, list) or not isinstance(acked, dict) or not isinstance(gone, dict):
             raise ValueError
     except (OSError, ValueError, TypeError, KeyError):  # missing, or the old format
-        msgs, acked = [], {}
-    return path, {"msgs": [m for m in msgs if now - m["sent"] < 30 * 86400],
-                  "acked": {k: v for k, v in acked.items() if now - v < 60 * 86400}}
+        msgs, acked, gone = [], {}, {}
+    expired = {k for k, v in gone.items() if now - v >= ACK_GRACE}  # resolved for good: the ack ends
+    acked = {k: v for k, v in acked.items() if now - v < 60 * 86400 and k not in expired}
+    return path, {"msgs": [m for m in msgs if now - m["sent"] < 30 * 86400], "acked": acked,
+                  "gone": {k: v for k, v in gone.items() if k in acked and k not in expired}}
 
 
 def save_alert_state(path, st):
@@ -234,8 +238,10 @@ async def alertmanager(rule, d):
                     return 502
         st["msgs"] = [m for m in st["msgs"] if not set(m["done"]) >= set(m["alerts"])]
         for fp, s in status.items():
-            if s == "resolved":
-                st["acked"].pop(fp, None)
+            if s == "firing":
+                st["gone"].pop(fp, None)
+            elif fp in st["acked"]:
+                st["gone"].setdefault(fp, now)
         shown = {fp for m in st["msgs"] if m["group"] == key and now - m["sent"] < ALERT_REPEAT for fp in m["alerts"]}
         new = [a for a in firing if str(a.get("fingerprint")) not in st["acked"] and str(a.get("fingerprint")) not in shown]
         for i in range(0, len(new), 20):
@@ -265,6 +271,7 @@ async def alert_ack(number, conv, source, ts, remove):
                     for fp in set(m["alerts"]) - set(m["done"]):
                         if remove:
                             st["acked"].pop(fp, None)
+                            st["gone"].pop(fp, None)
                         else:
                             st["acked"][fp] = int(time.time())
                     save_alert_state(path, st)
@@ -276,7 +283,7 @@ async def alert_ack(number, conv, source, ts, remove):
 
 ALARM_HARNESS = {"\U0001F50D": "claude", "\U0001F680": "agy", "\U0001F967": "pi"}  # 🔍 🚀 🥧
 ALARM_HELP = """**drik-alarms**: alerts from the homelab monitoring. Sessions answer in their PC's group, never here.
-👍 on an alert: ack it (no reminders until it resolves)
+👍 on an alert: ack it (no reminders until it resolves; the same alert back within 1 h stays acked)
 🔍 / 🚀 / 🥧 on an alert: a new Claude / agy / pi session looks into it and the other open alerts
 quote an alert + text: a new Claude session with your text (begin with `agy:` or `pi:` for those)
 quote an alert + `/3 text`: to session 3, with that alert
