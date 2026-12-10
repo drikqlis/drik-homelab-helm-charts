@@ -24,7 +24,7 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
                                                    by editing the message (Signal: within 24 h, 10 edits), else a ✅
                                                    reaction once all of it is resolved; alerts already shown in the
                                                    last 20 h are not sent again (Alertmanager's repeat is the
-                                                   reminder). A 👍 from a recipient on such a message acks its
+                                                   reminder). A 👍 from a number in the rule's "owners" (none: no acks) on such a message acks its
                                                    alerts: no more reminders until they resolve (removing the 👍
                                                    undoes it). Without router mode: firing ones sent, resolved ones
                                                    as one 🟢 message.
@@ -235,12 +235,12 @@ async def alertmanager(rule, d):
     return 200
 
 
-async def alert_ack(number, conv, ts, remove):
-    """👍 on an alert message (un)acks its alerts in every alertmanager rule of this number and conversation."""
+async def alert_ack(number, conv, source, ts, remove):
+    """👍 by an owner on an alert message (un)acks its alerts in every alertmanager rule of this number and conversation."""
     async with ALERTS_LOCK:
         for rule in rules():
             if rule.get("number") != number or "alertmanager" not in (rule.get("allow") or ()) \
-                    or conv not in (rule.get("recipients") or ()):
+                    or conv not in (rule.get("recipients") or ()) or source not in (rule.get("owners") or ()):
                 continue
             path, st = alert_state(rule)
             for m in st["msgs"]:
@@ -356,7 +356,7 @@ def route(number, msg):
     r = (env.get("dataMessage") or {}).get("reaction")
     if isinstance(r, dict) and str(r.get("emoji", "")).startswith("👍") \
             and (r.get("targetAuthorNumber") or r.get("targetAuthor")) == number:
-        spawn(alert_ack(number, conv, r.get("targetSentTimestamp"), bool(r.get("isRemove"))))
+        spawn(alert_ack(number, conv, env.get("sourceNumber"), r.get("targetSentTimestamp"), bool(r.get("isRemove"))))
     for rule in rules():
         if rule.get("admin") or (rule.get("number") == number and can_receive(rule) and conv in (rule.get("recipients") or [])):
             enqueue(rule, number, conv, msg)

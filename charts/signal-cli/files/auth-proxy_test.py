@@ -388,7 +388,7 @@ class Router(unittest.TestCase):
             (RN, rule("rn", [ME], allow=["send"])), (ADMIN, {"name": "admin", "admin": True}),
             (AX, rule("ax", [], label="mk-x870", allow=["send", "receive", "agents"])),
             (AY, rule("ay", [], label="mm-b850", allow=["receive", "agents", "attachments"])),
-            (AS, rule("as", [], allow=["agents"])), (RM, rule("rm", [PUB], allow=["alertmanager"]))]},
+            (AS, rule("as", [], allow=["agents"])), (RM, rule("rm", [PUB], allow=["alertmanager"], owners=[ME]))]},
                   open(cls.tokens, "w"))
         cls.q = os.path.join(cls.dir, "queue")
         cls.p = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "auth-proxy.py")],
@@ -416,7 +416,7 @@ class Router(unittest.TestCase):
         am = lambda hook: http(RPX, "POST", "/v1/alertmanager", hook, token=RM)[0]
         hook = lambda st, count="1": {"groupKey": "k", "alerts": [
             {"status": st, "fingerprint": "d" + count, "labels": {"alertname": "Disk"}, "annotations": {"summary": count}}]}
-        react = lambda ts, emoji="👍", author=BOT, remove=False: push({"envelope": {"sourceNumber": ME, "dataMessage": {
+        react = lambda ts, emoji="👍", author=BOT, remove=False, src=ME: push({"envelope": {"sourceNumber": src, "dataMessage": {
             "groupInfo": {"groupId": GID}, "reaction": {"emoji": emoji, "targetAuthorNumber": author,
                                                          "targetSentTimestamp": ts, "isRemove": remove}}}, "account": BOT})
         state = os.path.join(self.q, "rm.alerts.json")
@@ -426,6 +426,7 @@ class Router(unittest.TestCase):
         react(ts, "👎")
         react(ts, author=OTHER)  # someone else's message
         react(ts + 1)  # not an alert message
+        react(ts, src=OTHER)  # not an owner
         time.sleep(0.5)
         self.assertEqual(acked(), {})
         react(ts, "👍🏽")
