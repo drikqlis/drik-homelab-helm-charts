@@ -161,4 +161,6 @@ proxy:
   # its own conversations, messages wait while it is offline. See files/auth-proxy.py.
   queue:
     enabled: false
+  # seconds between checks that each number is still registered/linked (GET /metrics: signal_account_up); 0 = off
+  accountCheck: 0
   resources: {}

@@ -32,6 +32,11 @@ async def upstream(r, w):
     elif head.startswith(b"POST /v2/send "):
         out = json.dumps({"timestamp": str(1000 + len(seen))}).encode()
         w.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(out) + out)
+    elif head.startswith(b"GET /v1/devices/"):
+        ok = head.startswith(f"GET /v1/devices/{BOT} ".encode())
+        out = json.dumps([{"id": 1}, {"id": 2}] if ok else {"error": "Authorization failed"}).encode()
+        w.write(b"HTTP/1.1 %d X\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n%x\r\n" % (200 if ok else 400, len(out))
+                + out + b"\r\n0\r\n\r\n")
     else:
         w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
     await w.drain()
@@ -43,6 +48,15 @@ def run_upstream():
         async with await asyncio.start_server(upstream, "127.0.0.1", UP) as s:
             await s.serve_forever()
     asyncio.run(main())
+
+
+upstream_started = []
+
+
+def start_upstream():
+    if not upstream_started:
+        upstream_started.append(threading.Thread(target=run_upstream, daemon=True))
+        upstream_started[0].start()
 
 
 def http(port, method, path, body=None, token=TOK, extra=b"", raw=None):
@@ -69,7 +83,7 @@ def req(method, path, body=None, token=TOK, extra=b""):
 class Proxy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        threading.Thread(target=run_upstream, daemon=True).start()
+        start_upstream()
         cls.tokens = os.path.join(tempfile.mkdtemp(), "tokens.json")
         json.dump({hashlib.sha256(TOK.encode()).hexdigest(): {"name": "claude", "number": BOT, "recipients": [ME]},
                    hashlib.sha256(ADMIN.encode()).hexdigest(): {"name": "admin", "admin": True},
@@ -220,6 +234,18 @@ class Proxy(unittest.TestCase):
         hook = {"alerts": [{"status": "resolved", "labels": {"alertname": "A"}, "annotations": {"summary": "a", "title": "Thing"}}]}
         self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ALM), 200)
         self.assertEqual(json.loads(seen[1].partition(b"\r\n\r\n")[2])["message"], "🟢 **Thing**\na")
+
+    def test_alertmanager_note_with_icon(self):
+        note = lambda st: {"status": st, "fingerprint": "n", "labels": {"alertname": "StillWorking"},
+                           "annotations": {"summary": "alerts reach Signal", "icon": "🟢"}}
+        for port in (PX, PXQ):
+            seen.clear()
+            self.assertEqual(http(port, "POST", "/v1/alertmanager", {"groupKey": "n", "alerts": [note("firing")]}, token=ALM)[0], 200)
+            self.assertEqual(http(port, "POST", "/v1/alertmanager", {"groupKey": "n", "alerts": [note("resolved")]}, token=ALM)[0], 200)
+            self.assertEqual([json.loads(x.partition(b"\r\n\r\n")[2])["message"] for x in seen],
+                             ["🟢 **Still working**\nalerts reach Signal"], port)
+        self.assertFalse(any("n" in m["alerts"] for m in json.load(open(os.path.join(self.q, "alm.alerts.json")))["msgs"])
+                         if os.path.exists(os.path.join(self.q, "alm.alerts.json")) else False)
 
     def test_alertmanager_router_dots_repeat_and_tick(self):
         am = lambda hook: http(PXQ, "POST", "/v1/alertmanager", hook, token=ALM)[0]
@@ -770,6 +796,35 @@ class Router(unittest.TestCase):
         push(dm(ME, "after agent"))
         wait_for(lambda: self.queued("ra"), "routing still works")
         self.assertIsNone(self.p.poll())
+
+
+class Accounts(unittest.TestCase):
+    def test_account_check_metrics(self):
+        start_upstream()
+        port, tokens = free_port(), os.path.join(tempfile.mkdtemp(), "tokens.json")
+        json.dump({"a": {"name": "zz", "number": BOT, "account": "Drik \"Bot\"", "allow": ["send"]},
+                   "b": {"name": "aa", "number": BOT, "allow": ["send"]},
+                   "c": {"name": "other", "number": OTHER, "allow": ["send"]},
+                   "d": {"name": "admin", "admin": True}}, open(tokens, "w"))
+        p = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "auth-proxy.py")],
+                             env=dict(os.environ, PORT=str(port), UPSTREAM_PORT=str(UP), TOKENS_FILE=tokens,
+                                      ACCOUNT_CHECK="1"), stdout=subprocess.DEVNULL)
+        try:
+            want = ['signal_account_up{account="Drik \\"Bot\\""} 1', 'signal_account_devices{account="Drik \\"Bot\\""} 2',
+                    'signal_account_up{account="other"} 0', 'signal_account_devices{account="other"} 0']
+            got = []
+
+            def check():
+                try:
+                    code, body = http(port, "GET", "/metrics", token=None)
+                except OSError:
+                    return False
+                got[:] = body.decode().splitlines()
+                return code == 200 and all(w in got for w in want)
+            wait_for(check, "account metrics")
+            self.assertEqual(len([l for l in got if l.startswith("signal_account_up")]), 2)
+        finally:
+            p.kill()
 
 
 class AgentList(unittest.TestCase):
