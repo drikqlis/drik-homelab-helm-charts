@@ -69,7 +69,11 @@ rule label, else name; keep labels unique) message each other. Every /v1/agents/
        {"agent": {"start": {"harness", "prompt"}, "from": {"pc": "drik-alarms", "user": true, ...}, "id"}} (new
        session) or the send shape with from.user (to an existing session).
   Errors: 400 bad JSON/fields, 404 unknown PC or endpoint, 405 wrong method, 413 too large, 503 not in router mode.
-GET /v1/health needs no token (probes). Anything else: 403. Client sends "Authorization: Bearer <token>".
+Account check ($ACCOUNT_CHECK seconds, 0/unset = off): every rule number's linked devices (GET /v1/devices/<number>, a call
+to Signal's server: fails once the number is deregistered or this device unlinked). GET /metrics (no token):
+signal_account_up{account} 1/0 and signal_account_devices{account}; account = a rule's "account" field for that number,
+else its first rule name (sorted).
+GET /v1/health and GET /metrics need no token (probes). Anything else: 403. Client sends "Authorization: Bearer <token>".
 One request per connection (Connection: close upstream), so nothing unchecked can follow a checked request.
 """
 import asyncio, base64, collections, hashlib, hmac, json, os, re, time, urllib.parse
@@ -79,6 +83,7 @@ PORT = int(os.environ.get("PORT", "8081"))
 TOKENS_FILE = os.environ.get("TOKENS_FILE", "/etc/signal-cli-proxy/tokens.json")
 MAX_BODY = 64 << 20  # base64 attachments
 QUEUE_DIR = os.environ.get("QUEUE_DIR")
+ACCOUNT_CHECK = int(os.environ.get("ACCOUNT_CHECK") or 0)
 KEEP = 7 * 86400
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 DROP = {"authorization", "connection", "keep-alive", "proxy-connection", "expect", "te", "trailer"}
@@ -177,14 +182,14 @@ def save_alert_state(path, st):
 
 async def upstream_call(method, path, obj):
     """(status, JSON body or None) of one request to rest-api."""
-    data = json.dumps(obj).encode()
+    data = b"" if obj is None else json.dumps(obj).encode()
     ur, uw = await asyncio.open_connection(*UPSTREAM)
     uw.write(f"{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nConnection: close\r\n"
              f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
     await uw.drain()
     head, _, body = (await asyncio.wait_for(ur.read(), 60)).partition(b"\r\n\r\n")
     uw.close()
-    m = re.search(rb"\{.*\}", body, re.S)
+    m = re.search(rb"[\[{].*[\]}]", body, re.S)
     try:
         return int(head.split(b" ")[1]), json.loads(m[0]) if m else None
     except (IndexError, ValueError):
@@ -412,6 +417,43 @@ def rules():
     except (OSError, ValueError) as e:
         print("tokens file:", e, flush=True)
         return []
+
+
+accounts = {}  # account name -> (up, devices)
+
+
+def account_names():
+    out = {}
+    for r in sorted(rules(), key=lambda r: str(r.get("name"))):
+        n = r.get("number")
+        if n and not r.get("admin") and (r.get("account") or n not in out):
+            out[n] = str(r.get("account") or r.get("name"))
+    return out
+
+
+async def check_accounts():
+    while True:
+        names = account_names()
+        for n, name in names.items():
+            try:
+                code, devs = await upstream_call("GET", f"/v1/devices/{n}", None)
+            except (OSError, asyncio.TimeoutError):
+                code, devs = 502, None
+            ok = code < 300 and isinstance(devs, list)
+            if not ok:
+                print(f"account check {name}: {code}", flush=True)
+            accounts[name] = (int(ok), len(devs) if ok else 0)
+        for k in set(accounts) - set(names.values()):
+            accounts.pop(k)
+        await asyncio.sleep(ACCOUNT_CHECK)
+
+
+def metrics():
+    esc = lambda a: a.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    out = []
+    for i, metric in enumerate(("signal_account_up", "signal_account_devices")):
+        out += [f"# TYPE {metric} gauge"] + [f'{metric}{{account="{esc(a)}"}} {v[i]}' for a, v in sorted(accounts.items())]
+    return "\n".join(out) + "\n"
 
 
 def can_receive(rule):
@@ -820,6 +862,11 @@ async def handle(cr, cw):
             cw.write(b"HTTP/1.1 100 Continue\r\n\r\n")
         body = await asyncio.wait_for(cr.readexactly(n), 120) if n else b""
         auth = h.get("authorization", "")
+        if method == "GET" and path == "/metrics":
+            data = metrics().encode()
+            cw.write(f"HTTP/1.1 200 OK\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {len(data)}\r\n"
+                     f"Connection: close\r\n\r\n".encode() + data)
+            return await cw.drain()
         rule = rule_for(auth[7:].strip() if auth.lower().startswith("bearer ") else "")
         who = (rule or {}).get("name", "-")
         if not (method == "GET" and path == "/v1/health"):
@@ -881,6 +928,8 @@ async def main():
         last_id = max([e["id"] for f in os.listdir(QUEUE_DIR) if f.endswith(".jsonl")
                        for e in load(urllib.parse.unquote(f[:-6]))] or [0])
         spawn(watch())
+    if ACCOUNT_CHECK:
+        spawn(check_accounts())
     srv = await asyncio.start_server(handle, "0.0.0.0", PORT, limit=65536)
     print(f"listening on {PORT}, upstream {UPSTREAM[0]}:{UPSTREAM[1]}", flush=True)
     async with srv:

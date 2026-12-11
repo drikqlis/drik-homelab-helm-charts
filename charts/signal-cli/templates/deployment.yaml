@@ -108,6 +108,10 @@ spec:
             - name: QUEUE_DIR
               value: /queue
             {{- end }}
+            {{- if .Values.proxy.accountCheck }}
+            - name: ACCOUNT_CHECK
+              value: {{ .Values.proxy.accountCheck | quote }}
+            {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.proxy.port }}
