@@ -148,7 +148,8 @@ extraEnv: []
 # with key tokens.json (same JSON).
 proxy:
   enabled: false
-  image: python:3.13-alpine
+  # "": ghcr.io/drikqlis/signal-cli-proxy:<chart version> (images/signal-cli-proxy, built on each change)
+  image: ""
   port: 8081
   tokens: {}
   # tokens:
