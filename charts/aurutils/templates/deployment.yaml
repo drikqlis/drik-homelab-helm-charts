@@ -15,10 +15,11 @@ spec:
       {{- include "aurutils.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- with .Values.podAnnotations }}
       annotations:
+        checksum/nginx: {{ include (print $.Template.BasePath "/nginx-configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- end }}
       labels:
         {{- include "aurutils.labels" . | nindent 8 }}
         {{- with .Values.podLabels }}
@@ -36,11 +37,11 @@ spec:
         - name: {{ .Chart.Name }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: "{{ .Values.serve.image.repository }}:{{ .Values.serve.image.tag }}"
+          imagePullPolicy: {{ .Values.serve.image.pullPolicy }}
           ports:
             - name: http
-              containerPort: {{ .Values.service.port }}
+              containerPort: 8080
               protocol: TCP
           livenessProbe:
             {{- toYaml .Values.livenessProbe | nindent 12 }}
@@ -51,6 +52,10 @@ spec:
           volumeMounts:
             - mountPath: /repo
               name: repo
+              readOnly: true
+            - mountPath: /etc/nginx/conf.d/default.conf
+              name: nginx
+              subPath: default.conf
             {{- if .Values.persistence.repo.subPath }}
               subPath: {{ .Values.persistence.repo.subPath }}
             {{- end }}
@@ -63,6 +68,9 @@ spec:
             {{- toYaml .Values.extraVolumeMounts | nindent 12 }}
             {{- end }}
       volumes:
+        - name: nginx
+          configMap:
+            name: {{ include "aurutils.fullname" . }}-nginx
         - name: repo
         {{- if .Values.persistence.repo.enabled }}
           persistentVolumeClaim:

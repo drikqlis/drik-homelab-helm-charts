@@ -29,17 +29,14 @@ spec:
           - name: aur-sync
             image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
             imagePullPolicy: {{ .Values.image.pullPolicy }}
-            command: ["/auto_sync.sh"]
+            command: ["/bin/sh", "-c", "/init_repo.sh && exec /auto_sync.sh"]
             securityContext:
               {{- toYaml .Values.securityContext | nindent 14 }}
             volumeMounts:
             - name: repo
               mountPath: /repo
             resources:
-              requests:
-                memory: 512Mi
-              limits:
-                memory: 10Gi
+              {{- toYaml .Values.autoSync.resources | nindent 14 }}
           volumes:
           - name: repo
             {{- if .Values.persistence.repo.enabled }}
