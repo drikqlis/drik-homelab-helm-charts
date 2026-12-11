@@ -266,6 +266,8 @@ async def alertmanager(rule, d):
             code, resp = await alert_send(rule, m)
             if code >= 300:
                 return 502
+            if isinstance(resp, list):
+                resp = resp[0] if resp else None
             ts = str((resp or {}).get("timestamp", ""))
             if ts.isdigit():
                 m["ts"] = int(ts)
