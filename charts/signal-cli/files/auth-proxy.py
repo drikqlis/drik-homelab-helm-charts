@@ -28,7 +28,8 @@ Tokens: $TOKENS_FILE (Secret from values proxy.tokens, or proxy.tokensSecret), J
                                                    alerts: no more reminders until they resolve (the same alert firing again
                                                    within 1 h of resolving stays acked), the bot reacts 🔕
                                                    (removing the 👍 undoes both). Without router mode: firing ones sent, resolved ones
-                                                   as one 🟢 message.
+                                                   as one 🟢 message. An alert with annotation "icon" is a note: sent once
+                                                   with that icon, never edited, acked or reminded of.
                                                    Owners' commands there (router mode + agent bus; ALARM_HELP):
                                                    🔍/🚀/🥧 on an alert, quote + text, /i start a Claude/agy/pi
                                                    session (frame "start") on the first online PC of the rule's
@@ -155,7 +156,7 @@ def alert_text(m):
     blocks = [(("🟢 " if fp in done else "🔴 ") if len(fps) > 1 else "") + s + (f"\n*{d}*" if d else "")
               for fp in fps for s, d in [m["alerts"][fp]]]
     sep = "\n\n" if any(d for _, d in m["alerts"].values()) else "\n"
-    return f"{'🟢' if done >= set(fps) else '🔴'} **{m['title']}**\n" + sep.join(blocks)
+    return f"{m.get('icon') or ('🟢' if done >= set(fps) else '🔴')} **{m['title']}**\n" + sep.join(blocks)
 
 
 def alert_state(rule):
@@ -221,6 +222,16 @@ async def alertmanager(rule, d):
     alerts = d.get("alerts")
     if not isinstance(alerts, list) or not alerts or not all(isinstance(a, dict) for a in alerts):
         return 400
+    is_note = lambda a: isinstance(a.get("annotations"), dict) and a["annotations"].get("icon")
+    for a in alerts:
+        if is_note(a) and a.get("status") == "firing":
+            title, rec = alert_record(a)
+            if (await alert_send(rule, {"title": title, "alerts": {"0": rec}, "done": [],
+                                        "icon": str(a["annotations"]["icon"])}))[0] >= 300:
+                return 502
+    alerts = [a for a in alerts if not is_note(a)]
+    if not alerts:
+        return 200
     firing = [a for a in alerts if a.get("status") == "firing"]
     if not QUEUE_DIR:
         show = firing or alerts

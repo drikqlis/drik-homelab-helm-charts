@@ -235,6 +235,18 @@ class Proxy(unittest.TestCase):
         self.assertEqual(req("POST", "/v1/alertmanager", hook, token=ALM), 200)
         self.assertEqual(json.loads(seen[1].partition(b"\r\n\r\n")[2])["message"], "🟢 **Thing**\na")
 
+    def test_alertmanager_note_with_icon(self):
+        note = lambda st: {"status": st, "fingerprint": "n", "labels": {"alertname": "StillWorking"},
+                           "annotations": {"summary": "alerts reach Signal", "icon": "🟢"}}
+        for port in (PX, PXQ):
+            seen.clear()
+            self.assertEqual(http(port, "POST", "/v1/alertmanager", {"groupKey": "n", "alerts": [note("firing")]}, token=ALM)[0], 200)
+            self.assertEqual(http(port, "POST", "/v1/alertmanager", {"groupKey": "n", "alerts": [note("resolved")]}, token=ALM)[0], 200)
+            self.assertEqual([json.loads(x.partition(b"\r\n\r\n")[2])["message"] for x in seen],
+                             ["🟢 **Still working**\nalerts reach Signal"], port)
+        self.assertFalse(any("n" in m["alerts"] for m in json.load(open(os.path.join(self.q, "alm.alerts.json")))["msgs"])
+                         if os.path.exists(os.path.join(self.q, "alm.alerts.json")) else False)
+
     def test_alertmanager_router_dots_repeat_and_tick(self):
         am = lambda hook: http(PXQ, "POST", "/v1/alertmanager", hook, token=ALM)[0]
         alert = lambda fp, st: {"status": st, "fingerprint": fp, "labels": {"alertname": "X"}, "annotations": {"summary": fp}}
