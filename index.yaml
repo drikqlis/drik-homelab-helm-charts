@@ -1168,6 +1168,16 @@ entries:
   signal-cli:
   - apiVersion: v2
     appVersion: "0.102"
+    created: "2026-12-11T17:10:25.516213673Z"
+    description: A Helm chart for Kubernetes
+    digest: 57088f8faa4a5060a107cc5948c7b81a8f20868c9e901d07bc4ecfcca4660143
+    name: signal-cli
+    type: application
+    urls:
+    - https://github.com/drikqlis/drik-homelab-helm-charts/releases/download/signal-cli-0.1.25/signal-cli-0.1.25.tgz
+    version: 0.1.25
+  - apiVersion: v2
+    appVersion: "0.102"
     created: "2026-12-11T15:21:51.094220363Z"
     description: A Helm chart for Kubernetes
     digest: 9375b5b393e4aef3da3962282cc7eb5eac3e9b046ab3573b9be37f97f34133a9
@@ -2196,4 +2206,4 @@ entries:
     urls:
     - https://github.com/drikqlis/drik-homelab-helm-charts/releases/download/wish-journal-0.1.0/wish-journal-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-11T15:21:51.094468758Z"
+generated: "2026-12-11T17:10:25.516597791Z"
