@@ -3,6 +3,16 @@ entries:
   aurutils:
   - apiVersion: v2
     appVersion: latest
+    created: "2026-12-11T21:39:31.719051057Z"
+    description: A Helm chart for Kubernetes
+    digest: d414e10bbaf6e41d61298160d6779d6890750adea3a019feab5179391146cb5c
+    name: aurutils
+    type: application
+    urls:
+    - https://github.com/drikqlis/drik-homelab-helm-charts/releases/download/aurutils-0.1.8/aurutils-0.1.8.tgz
+    version: 0.1.8
+  - apiVersion: v2
+    appVersion: latest
     created: "2026-03-12T20:11:23.455697517Z"
     description: A Helm chart for Kubernetes
     digest: 7a98c8ea1e7f3b8ecadd2b91d56a9bf344579d95cbe3141a9d51da6b39968d07
@@ -2206,4 +2216,4 @@ entries:
     urls:
     - https://github.com/drikqlis/drik-homelab-helm-charts/releases/download/wish-journal-0.1.0/wish-journal-0.1.0.tgz
     version: 0.1.0
-generated: "2026-12-11T17:10:25.516597791Z"
+generated: "2026-12-11T21:39:31.719436775Z"
