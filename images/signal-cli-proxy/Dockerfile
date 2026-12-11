@@ -1,4 +1,4 @@
-FROM python:3.15-alpine
+FROM python:3.14-alpine
 LABEL org.opencontainers.image.source=https://github.com/drikqlis/drik-homelab-helm-charts
 COPY charts/signal-cli/files/auth-proxy.py /proxy/auth-proxy.py
 ENV PYTHONDONTWRITEBYTECODE=1
