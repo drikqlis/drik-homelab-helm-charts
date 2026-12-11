@@ -30,7 +30,7 @@ async def upstream(r, w):
             w.write(b"echo:" + d)
             await w.drain()
     elif head.startswith(b"POST /v2/send "):
-        out = json.dumps({"timestamp": str(1000 + len(seen))}).encode()
+        out = json.dumps([{"timestamp": 1000 + len(seen)}]).encode()
         w.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(out) + out)
     elif head.startswith(b"GET /v1/devices/"):
         ok = head.startswith(f"GET /v1/devices/{BOT} ".encode())
